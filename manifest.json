@@ -1,10 +1,1 @@
-{
-  "id": "table-column-control",
-  "name": "列宽控制（Table Column Control）",
-  "version": "2.9.1",
-  "minAppVersion": "1.12.0",
-  "description": "拖动控制列宽，基于「Table Column Resize」（原作者lolieatapple），使用 AI 编程改动。数据与 Table Column Resize 不共享。",
-  "author": "yzu309",
-  "authorUrl": "https://github.com/yzu309",
-  "isDesktopOnly": true
-}
+ewogICJpZCI6ICJ0YWJsZS1jb2x1bW4tY29udHJvbCIsCiAgIm5hbWUiOiAi5YiX5a695o6n5Yi277yIVGFibGUgQ29sdW1uIENvbnRyb2zvvIkiLAogICJ2ZXJzaW9uIjogIjIuOS42IiwKICAibWluQXBwVmVyc2lvbiI6ICIxLjEyLjAiLAogICJkZXNjcmlwdGlvbiI6ICLmi5bliqjmjqfliLbliJflrr3vvIzln7rkuo7jgIxUYWJsZSBDb2x1bW4gUmVzaXpl44CN77yI5Y6f5L2c6ICFbG9saWVhdGFwcGxl77yJ77yM5L2/55SoIEFJIOe8lueoi+aUueWKqOOAguaVsOaNruS4jiBUYWJsZSBDb2x1bW4gUmVzaXplIOS4jeWFseS6q+OAgiIsCiAgImF1dGhvciI6ICJ5enUzMDkiLAogICJhdXRob3JVcmwiOiAiaHR0cHM6Ly9naXRodWIuY29tL3l6dTMwOSIsCiAgImlzRGVza3RvcE9ubHkiOiB0cnVlCn0K
