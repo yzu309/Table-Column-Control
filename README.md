@@ -1,1 +1,36 @@
-IyDliJflrr3mjqfliLbvvIhUYWJsZSBDb2x1bW4gQ29udHJvbO+8iQoK5o6n5Yi2IE9ic2lkaWFuIOaWh+aho+WGheihqOagvOWIl+WuveeahOaPkuS7tuOAguaLluWKqOWIl+i+ueeVjOiwg+aVtOWuveW6pu+8jOaMieaWh+S7tuS/neWtmO+8jOmHjeW8gOaWh+aho+S7jeeEtuS/neaMgeOAggoKPiDku4XlnKgqKuWunuaXtumihOiniCoq5LiL55Sf5pWI44CC5a6J6KOF5ZCO6KGo5qC85Lya6I635b6X5Zu65a6a5YiX5a6977yM5LiN5YaN6ZqP56qX5Y+j6Ieq6YCC5bqU5Ly457yp44CCCgojIyDlronoo4UKCuaKiiBgbWFpbi5qc2DjgIFgbWFuaWZlc3QuanNvbmDjgIFgc3R5bGVzLmNzc2Ag5pS+6L+b5bqT5YaFIGAub2JzaWRpYW4vcGx1Z2lucy90YWJsZS1jb2x1bW4tY29udHJvbC9g77yMCuWGjeWIsOiuvue9riDihpIg56ys5LiJ5pa55o+S5Lu26YeM5ZCv55So44CC5Lmf5Y+v5Lul5LuOIFJlbGVhc2VzIOS4i+i9veWvueW6lOeJiOacrOeahOaWh+S7tu+8jOWQjOS4iuaUvue9ruOAggoKIyMg5Li76KaB6IO95YqbCgotIOaLluWKqOiwg+aVtOWIl+Wuve+8jOadvuaJi+WNs+S/neWtmOOAggotIOaMieaWh+S7tuaMgeS5heWMlu+8muavj+S4quaWh+S7tueahOavj+W8oOihqOagvOWQhOiHquiusOW9leOAggotIOe7k+aehOWPmOWMluWwvemHj+S/neWuve+8muWinuWIl+OAgeWIoOWIl+OAgeenu+WKqOWIl+OAgeaUueihqOWktOaWh+Wtl+aXtuaMieihqOWktOmHjeaWsOWMuemFje+8jOaKiuWOn+WuveW6puW4pui/h+WOu+OAggotIOWkmueql+WPo+WIhuW3pe+8muS4u+eql+WPo+WKoOaJi+afhOW5tuWGmeWFpe+8jOW8ueWHuueql+WPo+WPque7tOaKpOW3suacieWIl+WuveOAggotIOi9u+mHj+aooeW8j++8mumdouWQkei2hemVv+aWh+aho++8jOi3s+i/h+a6kOeggeaJq+aPj+OAgeaUueeUqOmhtemdouihqOWktOivhuWIq+i6q+S7veOAguWPr+WcqOiuvue9rumHjOaJi+WKqOW8gOWQr++8jOaIlueUseaWh+aho+mVv+W6puiHquWKqOi/m+WFpeOAggotIOi3qOaWh+S7tuWAn+eUqO+8muihqOagvOWkjeWItuWIsOWPpuS4gOS4quaWh+S7tuaXtu+8jOaMieacgOi/keaJk+W8gOi/h+eahOaWh+S7tumhuuW6j+aJvuWQjOS4gOenjeihqOeahOWIl+WuveWAn+eUqOOAggotIGNzc2NsYXNzZXPvvJrmjInljZXkuKrnrJTorrDplIHlrprliJflrr3kuI3lj6/mi5bliqjvvIzmiJblhbPpl63or6Xmlofku7bnmoToh6rpgILlupTpk7rmu6HjgIIKLSDliJflrr3mlbDmja7nrqHnkIbvvJrliKDpmaTlt7LkuI3lrZjlnKjmlofku7bnmoTorrDlvZXvvIzlubblr7novbvph4/mqKHlvI/nmoTooajlpLTorrDlvZXlgZrkuIDmrKHmupDnoIHmiavmj4/moKHmraPjgIIKCiMjIOebruW9leivtOaYjgoKLSBgbWFpbi5qc2DjgIFgbWFuaWZlc3QuanNvbmDjgIFgc3R5bGVzLmNzc2DvvJrmj5Lku7bmnKzkvZPjgIIKLSBgVGFibGUgQ29sdW1uIENvbnRyb2wg5Y6f5aeL5oCd6LevL2DvvJrmnIDliJ3nmoTorr7orqHnqL/kuI7nmb3mnb/lm77vvIhPYnNpZGlhbiBDYW52YXMg5paH5Lu277yJ44CC5YaF5a655pyJ5LiA6YOo5YiG5bey57uP6L+H5pe277yMCiAg5L2G5a6D6K6w552A6K6+6K6h6Zi25q6155qE5Y+W6IiN6L+H56iL5ZKM5Yeg5p2h5rWB56iL5Zu+77yM5o6l5omL5pS56YCg5pe25q+U5Y+q55yL5Luj56CB5pu05a655piT5piO55m95Li65LuA5LmI5piv546w5Zyo6L+Z5Liq5qC35a2Q44CCCgojIyDniYjmnKwKCuW9k+WJjSBgMi45LjZg44CC54mI5pys5Y+35LulIGBtYW5pZmVzdC5qc29uYCDkuLrlh4bjgIIKCiMjIOadpea6kAoK5Z+65LqOIFtUYWJsZSBDb2x1bW4gUmVzaXplXShodHRwczovL2dpdGh1Yi5jb20vbG9saWVhdGFwcGxlL29ic2lkaWFuLXRhYmxlLWNvbHVtbi1yZXNpemUp77yI5L2c6ICFIGxvbGllYXRhcHBsZe+8ieaUuemAoO+8jArmlbDmja7moLzlvI/kuI7kuIrmuLjkuI3kupLpgJrjgILmlLnliqjpm4bkuK3lnKjlpJrnqpflj6PljY/lkIzjgIHliJflrr3lupTnlKjkuI7mupDnoIHmiavmj4/liIbnprvjgIHovbvph4/mqKHlvI/jgIHnu5PmnoTlj5jljJbml7bnmoTlrr3luqbkv53nlZnjgIIK
+# 列宽控制（Table Column Control）
+
+控制 Obsidian 文档内表格列宽的插件。拖动列边界调整宽度，按文件保存，重开文档仍然保持。
+
+> 仅在**实时预览**下生效。安装后表格会获得固定列宽，不再随窗口自适应伸缩。
+
+## 安装
+
+把 `main.js`、`manifest.json`、`styles.css` 放进库内 `.obsidian/plugins/table-column-control/`，
+再到设置 → 第三方插件里启用。也可以从 Releases 下载对应版本的文件，同上放置。
+
+## 主要能力
+
+- 拖动调整列宽，松手即保存。
+- 按文件持久化：每个文件的每张表格各自记录。
+- 结构变化尽量保宽：增列、删列、移动列、改表头文字时按表头重新匹配，把原宽度带过去。
+- 多窗口分工：主窗口加手柄并写入，弹出窗口只维护已有列宽。
+- 轻量模式：面向超长文档，跳过源码扫描、改用页面表头识别身份。可在设置里手动开启，或由文档长度自动进入。
+- 跨文件借用：表格复制到另一个文件时，按最近打开过的文件顺序找同一种表的列宽借用。
+- cssclasses：按单个笔记锁定列宽不可拖动，或关闭该文件的自适应铺满。
+- 列宽数据管理：删除已不存在文件的记录，并对轻量模式的表头记录做一次源码扫描校正。
+
+## 目录说明
+
+- `main.js`、`manifest.json`、`styles.css`：插件本体。
+- `Table Column Control 原始思路/`：最初的设计稿与白板图（Obsidian Canvas 文件）。内容有一部分已经过时，
+  但它记着设计阶段的取舍过程和几条流程图，接手改造时比只看代码更容易明白为什么是现在这个样子。
+
+## 版本
+
+当前 `2.9.6`。版本号以 `manifest.json` 为准。
+
+## 来源
+
+基于 [Table Column Resize](https://github.com/lolieatapple/obsidian-table-column-resize)（作者 lolieatapple）改造，
+数据格式与上游不互通。改动集中在多窗口协同、列宽应用与源码扫描分离、轻量模式、结构变化时的宽度保留。
