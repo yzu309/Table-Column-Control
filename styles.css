@@ -1,3 +1,7 @@
+/* ==========================================================================
+   表格列宽控制插件 样式
+   ========================================================================== */
+
 /* 确保调整过列宽的表格使用固定布局，以便 col/th 的宽度设置生效。
    使用 !important 是为了覆盖 Obsidian 核心或主题中可能的高优先级 auto 布局。 */
 table[data-tcr] {
@@ -55,4 +59,49 @@ body.tcr-resizing * {
 .markdown-source-view .cm-table-widget .table-wrapper,
 .markdown-reading-view .markdown-preview-view .table-wrapper {
   max-width: none !important;
+}
+
+
+/* ==========================================================================
+   设置面板样式
+   ========================================================================== */
+
+/* 软件设置标题：左对齐 + 下边距紧凑。
+   Obsidian 的 setHeading() 生成的 .setting-item 默认有左右 padding，
+   会让标题相对下方描述文字缩进。这里清零让两者左对齐。 */
+.tcr-setting-heading {
+  padding-left: 0 !important;
+  padding-inline-start: 0 !important;
+  padding-right: 0 !important;
+  padding-bottom: 0 !important;
+  margin-bottom: 4px !important;
+}
+
+/* 说明容器（承载"在 Markdown 文件的 frontmatter 中..."这类段落） */
+.tcr-setting-desc {
+  margin-top: 0;
+  margin-bottom: 14px;
+  line-height: 1.6;
+}
+
+/* cssclasses 说明列表：收紧内边距，逐项紧凑排列 */
+.tcr-setting-class-list {
+  margin: 4px 0 0 0;
+  padding-left: 20px;
+}
+
+.tcr-setting-class-list li {
+  margin-bottom: 2px;
+}
+
+/* 轻量模式多行描述：每行独立，语义清晰 */
+.tcr-setting-desc-line {
+  /* 每行独占一行，无需额外样式 */
+}
+
+/* 确认弹窗内的详细列表（将被删除的文件列表） */
+.tcr-confirm-details {
+  max-height: 300px;
+  overflow-y: auto;
+  font-size: 0.9em;
 }

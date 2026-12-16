@@ -1,3 +1,5 @@
+// 版本号 2.9.1
+
 "use strict";
 var __defProp = Object.defineProperty;
 var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
@@ -30,7 +32,9 @@ var DEFAULT_SETTINGS = {
   columnWidths: {},
   minColumnWidth: 50,
   debugMode: false,
-  enableAutoFit: false
+  enableAutoFit: false,
+  enableLightMode: false,
+  lightModeThresholdWanChars: 30
 };
 
 // ===== 全局调试开关 =====
@@ -55,10 +59,27 @@ function isMainWindowLeaf(plugin, leaf) {
 }
 
 // ===== 工具函数 =====
+// 表头文本参与轻量模式指纹。实时预览下单元格进入编辑态时，同一个 th 里会同时留着
+// 编辑用的 input 与原文本节点，textContent 把两份拼在一起（出现「原型原型」这种自身重复），
+// 长文本还会被截成 49、59、98、118 等不同长度。指纹一变，同一个表格就算出多个 key，
+// 拖完存进去的宽度下次读不到，表现为回弹与点标题后坍缩。
+// 这里把表头文本归一：自身重复两次的先折回一半，再截断到固定长度，让同一表头任何时候得到同一个值。
+const HEADER_FP_MAX_CHARS = 40;
+
+function normalizeHeaderText(raw) {
+  if (!raw) return "";
+  let s = String(raw).trim();
+  const half = Math.floor(s.length / 2);
+  if (half > 0 && s.slice(0, half) === s.slice(half, half * 2)) {
+    s = s.slice(0, half);
+  }
+  return s.slice(0, HEADER_FP_MAX_CHARS);
+}
+
 function getCellText(cell) {
   const input = cell.querySelector("input, textarea");
-  if (input) return input.value || "";
-  return cell.textContent?.trim() || "";
+  if (input) return normalizeHeaderText(input.value);
+  return normalizeHeaderText(cell.textContent?.trim() || "");
 }
 
 function fingerprintD(headerCells) {
@@ -82,6 +103,67 @@ function fingerprintB(fpd) {
   return result;
 }
 
+// 去除常见 Markdown 标记。
+// 用于两种模式转换时，让源码侧指纹（带标记）与 DOM 侧指纹（无标记）对齐。
+// 处理顺序：先长后短，避免 ***text*** 被 ** ** 拆两次。
+// 下划线和单星号使用前后约束，避免误伤 foo_bar、a * b * c 等常见场景。
+function stripMarkdown(text) {
+  if (!text) return text;
+  let s = text;
+
+  // 1. HTML 标签（含 <center>、<font color="...">、<br> 等）
+  s = s.replace(/<[^>]*>/g, '');
+
+  // 2. 图片 ![alt](url) → alt
+  s = s.replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1');
+
+  // 3. 链接 [text](url) → text
+  s = s.replace(/\[([^\]]*)\]\([^)]*\)/g, '$1');
+
+  // 4. 三星号加粗斜体 ***text***
+  s = s.replace(/\*\*\*(.+?)\*\*\*/gs, '$1');
+  // 5. 三下划线加粗斜体 ___text___
+  s = s.replace(/(?<!\w)___(.+?)___(?!\w)/gs, '$1');
+
+  // 6. 双星号加粗 **text**
+  s = s.replace(/\*\*(.+?)\*\*/gs, '$1');
+  // 7. 双下划线加粗 __text__
+  s = s.replace(/(?<!\w)__(.+?)__(?!\w)/gs, '$1');
+
+  // 8. 单星号斜体 *text*（排除 a * b * c 这类）
+  s = s.replace(/(?<![\w*])\*(?!\s)([^*\n]+?)(?<!\s)\*(?![\w*])/g, '$1');
+  // 9. 单下划线斜体 _text_（排除 foo_bar、get_user_name 这类）
+  s = s.replace(/(?<![\w])_(?!\s)([^_\n]+?)(?<!\s)_(?![\w])/g, '$1');
+
+  // 10. 删除线 ~~text~~
+  s = s.replace(/~~(.+?)~~/gs, '$1');
+
+  // 11. 高亮 ==text==
+  s = s.replace(/==(.+?)==/gs, '$1');
+
+  // 12. 剧透 ||text||
+  s = s.replace(/\|\|(.+?)\|\|/gs, '$1');
+
+  // 13. 行内代码 `text`
+  s = s.replace(/`([^`]+?)`/g, '$1');
+
+  // 14. 去首尾空白
+  s = s.trim();
+
+  return s;
+}
+
+// 指纹E：指纹B 去除 Markdown 标记后，再走一次 fingerprintB 排序。
+// 用途：仅在常规模式 ↔ 轻量模式的转换过程中作为桥梁使用。
+function fingerprintE(fpb) {
+  const stripped = fpb.map(t => {
+    if (t === null) return null;
+    const s = stripMarkdown(t);
+    return s === '' ? null : s;
+  });
+  return fingerprintB(stripped);
+}
+
 function shortFingerprintC(fpb) {
   if (fpb.every(t => t === null)) return fpb;
   const fpc = fpb.filter(t => t !== null);
@@ -97,6 +179,7 @@ function arraysEqual(a, b) {
   return true;
 }
 
+// 从源码字符串中提取标题行单元格（保留原始实现，供已注释的阅读模式使用）
 function getTableHeaderCellsFromSource(content, separatorLineIndex) {
   const lines = content.split('\n');
   if (separatorLineIndex < 0 || separatorLineIndex >= lines.length) return [];
@@ -117,6 +200,46 @@ function getTableHeaderCellsFromSource(content, separatorLineIndex) {
   }
 
   const headerLine = lines[separatorLineIndex - 1];
+  if (!headerLine || headerLine.trim() === '') {
+    return new Array(colCount).fill(null);
+  }
+
+  let cellPart = headerLine;
+  const headerPipeIdx = cellPart.indexOf('|');
+  if (headerPipeIdx > 0) {
+    cellPart = cellPart.slice(headerPipeIdx);
+  }
+  const cells = cellPart.split('|').map(c => c.trim());
+  const start = cells[0] === "" ? 1 : 0;
+  const end = cells[cells.length - 1] === "" ? cells.length - 1 : cells.length;
+  const headerCells = cells.slice(start, end);
+
+  while (headerCells.length < colCount) headerCells.push(null);
+  if (headerCells.length > colCount) headerCells.splice(colCount);
+
+  return headerCells.map(t => t === "" ? null : t);
+}
+
+// 从 doc 中按行提取标题行单元格（优化版：避免整篇字符串 split）
+function getTableHeaderCellsFromDoc(doc, separatorLineIndex) {
+  if (separatorLineIndex < 0 || separatorLineIndex >= doc.lines) return [];
+
+  const separatorLine = doc.line(separatorLineIndex + 1).text;
+  let sepPart = separatorLine;
+  const pipeIdx = sepPart.indexOf('|');
+  if (pipeIdx > 0) {
+    sepPart = sepPart.slice(pipeIdx);
+  }
+  const sepCells = sepPart.split('|').map(c => c.trim());
+  const sepStart = sepCells[0] === "" ? 1 : 0;
+  const sepEnd = sepCells[sepCells.length - 1] === "" ? sepCells.length - 1 : sepCells.length;
+  const colCount = Math.max(0, sepEnd - sepStart);
+
+  if (separatorLineIndex <= 0) {
+    return new Array(colCount).fill(null);
+  }
+
+  const headerLine = doc.line(separatorLineIndex).text;
   if (!headerLine || headerLine.trim() === '') {
     return new Array(colCount).fill(null);
   }
@@ -175,7 +298,6 @@ function isDragLocked(plugin, filePath) {
   if (!cache) return false;
   const frontmatter = cache.frontmatter;
   if (!frontmatter) return false;
-  // table: 0 或 table: 2 或 cssclasses 中含 "0" 或 "2" 均禁止拖拽
   if (frontmatter.table === 0 || frontmatter.table === "0") return true;
   if (frontmatter.table === 2 || frontmatter.table === "2") return true;
   const cssclasses = frontmatter.cssclasses;
@@ -202,9 +324,28 @@ function isPluginFullyDisabled(plugin, filePath) {
   if (!hasZero) return false;
   const hasOne = cssclasses.includes("1");
   const hasTwo = (frontmatter.table === 2 || frontmatter.table === "2") || cssclasses.includes("2");
-  // 若存在“1”或“2”，则“0”不再完全禁用，而是降级为仅禁止拖拽
   if (hasOne || hasTwo) return false;
   return true;
+}
+
+// ===== 轻量模式相关工具函数 =====
+function getLightModeThresholdChars(plugin) {
+  const wan = plugin.settings.lightModeThresholdWanChars || 30;
+  return wan * 10000;
+}
+
+function shouldBeLightMode(plugin, filePath, docLength) {
+  if (plugin.settings.enableLightMode) return true;
+  const threshold = getLightModeThresholdChars(plugin);
+  if (typeof docLength === 'number' && docLength > threshold) return true;
+  return false;
+}
+
+function getFileMode(plugin, filePath) {
+  const fd = plugin.settings.columnWidths[filePath];
+  if (!fd) return "normal";
+  if (fd.mode === "light") return "light";
+  return "normal";
 }
 
 function updateMemoryWidths(mem, fpd, colIndex, newWidth) {
@@ -256,7 +397,7 @@ function matchAndMigrateTablesForFile(plugin, filePath, currentTables) {
   const memPrefix = `${filePath}::`;
   const memKeys = [];
   plugin.tableMemory.forEach((_, key) => {
-    if (key.startsWith(memPrefix)) memKeys.push(key);
+    if (key.startsWith(memPrefix) && !key.startsWith(`${filePath}::light::`)) memKeys.push(key);
   });
 
   let authorityMap = new Map();
@@ -270,10 +411,12 @@ function matchAndMigrateTablesForFile(plugin, filePath, currentTables) {
     });
   } else {
     const fileData = plugin.settings.columnWidths[filePath] || {};
+    const tablesData = (fileData && fileData.mode) ? (fileData.tables || {}) : fileData;
     authoritySource = "disk";
-    for (const idxStr in fileData) {
+    for (const idxStr in tablesData) {
       const index = parseInt(idxStr);
-      const saved = fileData[idxStr];
+      if (isNaN(index)) continue;
+      const saved = tablesData[idxStr];
       authorityMap.set(index, {
         fingerprintB: saved.fingerprintB || [],
         colWidths: saved.colWidths || [],
@@ -329,8 +472,8 @@ function matchAndMigrateTablesForFile(plugin, filePath, currentTables) {
             widths: orphan.widths ? JSON.parse(JSON.stringify(orphan.widths)) : {},
             lastFpd: info.fpd.slice()
           });
-          orphanMap.delete(fpKey);
-          if (isFirstMigration) dataLog(`  ORPHAN MATCH: docIndex ${newIndex} reused orphan data`);
+          orphan.timestamp = Date.now();
+          if (isFirstMigration) dataLog(`  ORPHAN MATCH (kept): docIndex ${newIndex} reused orphan data`);
           return;
         }
       }
@@ -349,7 +492,6 @@ function matchAndMigrateTablesForFile(plugin, filePath, currentTables) {
       if (authMem) {
         const newColWidths = (authMem.colWidths || []).slice(0, info.fpd.length);
         while (newColWidths.length < info.fpd.length) newColWidths.push(1);
-        // 使用当前表格的标题顺序（fpd）和匹配到的列宽重建 widths 映射，确保一致性
         const rebuiltWidths = buildWidthsFromColWidths(info.fpd, newColWidths);
         newMemories.set(newIndex, {
           fingerprintB: info.fpb,
@@ -411,7 +553,7 @@ function matchAndMigrateTablesForFile(plugin, filePath, currentTables) {
     });
   }
 
-  const expireTime = Date.now() - 5 * 60 * 1000;
+  const expireTime = Date.now() - 3 * 60 * 1000;
   if (plugin.orphanedTableData) {
     for (const [fp, orphanMap] of plugin.orphanedTableData.entries()) {
       for (const [key, val] of orphanMap) {
@@ -424,7 +566,9 @@ function matchAndMigrateTablesForFile(plugin, filePath, currentTables) {
   }
 
   plugin.tableMemory.forEach((_, key) => {
-    if (key.startsWith(memPrefix)) plugin.tableMemory.delete(key);
+    if (key.startsWith(memPrefix) && !key.startsWith(`${filePath}::light::`)) {
+      plugin.tableMemory.delete(key);
+    }
   });
   newMemories.forEach((mem, idx) => {
     plugin.tableMemory.set(`${filePath}::${idx}`, mem);
@@ -494,14 +638,83 @@ function applyWidthsToTable(table, widthArray, totalFixedWidth, autoFitEnabled =
   if (totalFixedWidth > 0) {
     const tw = Math.round(totalFixedWidth);
     const finalWidth = (autoFitEnabled && editorWidth > tw) ? editorWidth : tw;
-    table.style.setProperty('min-width', tw + 'px', 'important');
-    table.style.setProperty('width', Math.round(finalWidth) + 'px', 'important');
+    const targetW = Math.round(finalWidth);
+    // 【本轮修复】表宽样式写入前比对当前值，相同则跳过，避免无谓的 setProperty
+    const currentMin = parseInt(table.style.getPropertyValue('min-width')) || 0;
+    const currentW = parseInt(table.style.getPropertyValue('width')) || 0;
+    if (currentMin !== tw) {
+      table.style.setProperty('min-width', tw + 'px', 'important');
+    }
+    if (currentW !== targetW) {
+      table.style.setProperty('width', targetW + 'px', 'important');
+    }
   }
+}
+
+// ===== 智能列宽初始化 =====
+function getSmartWidthByAvgChars(avgChars) {
+  if (avgChars < 5) return 100;
+  if (avgChars < 15) return 200;
+  if (avgChars < 30) return 300;
+  if (avgChars < 60) return 400;
+  return 500;
+}
+
+// 计算某一列的平均字符数（含标题行 + 数据行，中英文均算 1 字符）
+// 当表格没有 <thead> 结构时，避免标题行被重复计入平均值。
+function computeColumnAvgChars(table, colIndex) {
+  const headerRow = table.querySelector("thead tr") || table.querySelector("tr");
+  if (!headerRow) return 0;
+  const headerCells = headerRow.querySelectorAll("th, td");
+  const colCount = headerCells.length;
+  if (colIndex >= colCount) return 0;
+
+  let totalChars = 0;
+  let totalCells = 0;
+
+  // 标题行
+  const headerText = getCellText(headerCells[colIndex]) || "";
+  totalChars += headerText.length;
+  totalCells += 1;
+
+  // 数据行：若无 thead，headerRow 位于 tbody 内，需要从 dataRows 中排除
+  const headerInThead = headerRow.closest('thead') !== null;
+  const tbody = table.querySelector("tbody");
+  const allDataRows = tbody ? Array.from(tbody.querySelectorAll("tr")) : [];
+  const dataRows = headerInThead ? allDataRows : allDataRows.filter(r => r !== headerRow);
+  dataRows.forEach(row => {
+    const cells = row.querySelectorAll("td, th");
+    if (colIndex < cells.length) {
+      const t = getCellText(cells[colIndex]) || "";
+      totalChars += t.length;
+      totalCells += 1;
+    }
+  });
+
+  if (totalCells === 0) return 0;
+  return totalChars / totalCells;
+}
+
+function computeSmartColWidths(table, colCount) {
+  const result = [];
+  for (let i = 0; i < colCount; i++) {
+    const avg = computeColumnAvgChars(table, i);
+    const w = getSmartWidthByAvgChars(avg);
+    result.push(w);
+    dataLog(`smartInitTableWidths: column ${i} avgChars=${avg.toFixed(1)} -> width=${w}px`);
+  }
+  return result;
+}
+
+function isTableUninitialized(mem) {
+  if (!mem) return true;
+  if (mem.widths && Object.keys(mem.widths).length > 0) return false;
+  if (!mem.colWidths || mem.colWidths.length === 0) return true;
+  return mem.colWidths.every(w => w === 1);
 }
 
 function attachDragBehavior(plugin, handle, table, colIndex, filePath, tableIndex, fpd, isTemporary = false, mdView) {
   const onPointerDown = (e) => {
-    // 使用传入的 mdView.leaf 进行精确窗口身份判断，避免全局变量污染
     if (mdView && !isMainWindowLeaf(plugin, mdView.leaf)) {
       e.preventDefault();
       e.stopImmediatePropagation();
@@ -517,6 +730,18 @@ function attachDragBehavior(plugin, handle, table, colIndex, filePath, tableInde
     const th = headerCells[colIndex];
     if (!th) return;
     const initialWidth = Math.round(th.getBoundingClientRect().width);
+
+    // Pointer Capture：将后续 pointermove/pointerup/pointercancel 重定向到 handle，
+    // 使得即使指针拖出窗口也能持续接收事件，且松手时一定触发 pointerup。
+    // 【本轮修复】若 setPointerCapture 失败（某些触摸设备），退化为在 document 上监听。
+    const pointerId = e.pointerId;
+    let captured = false;
+    try {
+      handle.setPointerCapture(pointerId);
+      captured = true;
+    } catch (err) {
+      dataLog("setPointerCapture failed, using document-level fallback:", err);
+    }
 
     plugin._isDragging = true;
     const cmView = mdView.editor.cm;
@@ -551,9 +776,17 @@ function attachDragBehavior(plugin, handle, table, colIndex, filePath, tableInde
       handle.classList.remove("tcr-dragging");
       document.body.classList.remove("tcr-resizing");
 
-      document.removeEventListener("pointermove", onMove, true);
-      document.removeEventListener("pointerup", onUp, true);
-      document.removeEventListener("pointercancel", onUp, true);
+      if (captured) {
+        try { handle.releasePointerCapture(pointerId); } catch (err) {}
+        captured = false;
+        handle.removeEventListener("pointermove", onMove);
+        handle.removeEventListener("pointerup", onUp);
+        handle.removeEventListener("pointercancel", onUp);
+      } else {
+        document.removeEventListener("pointermove", onMove, true);
+        document.removeEventListener("pointerup", onUp, true);
+        document.removeEventListener("pointercancel", onUp, true);
+      }
 
       const cmView = mdView.editor.cm;
 
@@ -568,10 +801,20 @@ function attachDragBehavior(plugin, handle, table, colIndex, filePath, tableInde
             if (c) {
               const w = Math.round(parseFloat(c.style.width));
               if (!isNaN(w)) {
-                const memKey = `${filePath}::${tableIndex}`;
+                const mode = plugin.isLightMode(filePath) ? "light" : "normal";
+                let memKey;
+                if (mode === "light") {
+                  const fpb = fingerprintB(fpd);
+                  memKey = `${filePath}::light::${JSON.stringify(fpb)}`;
+                } else {
+                  memKey = `${filePath}::${tableIndex}`;
+                }
                 let mem = plugin.tableMemory.get(memKey);
                 if (!mem) {
                   mem = { fingerprintB: fingerprintB(fpd), colWidths: fpd.map(() => 1), widths: {}, lastFpd: fpd.slice() };
+                  if (mode === "light") {
+                    pruneEquivalentLightKeys(plugin, filePath, JSON.stringify(fingerprintB(fpd)));
+                  }
                   plugin.tableMemory.set(memKey, mem);
                 }
                 let finalWidth = w;
@@ -604,16 +847,22 @@ function attachDragBehavior(plugin, handle, table, colIndex, filePath, tableInde
       plugin._setApplyScanMode(cmView, mdView, 'high');
     };
 
-    document.addEventListener("pointermove", onMove, true);
-    document.addEventListener("pointerup", onUp, true);
-    document.addEventListener("pointercancel", onUp, true);
+    if (captured) {
+      handle.addEventListener("pointermove", onMove);
+      handle.addEventListener("pointerup", onUp);
+      handle.addEventListener("pointercancel", onUp);
+    } else {
+      document.addEventListener("pointermove", onMove, true);
+      document.addEventListener("pointerup", onUp, true);
+      document.addEventListener("pointercancel", onUp, true);
+    }
   };
 
   handle.addEventListener("pointerdown", onPointerDown, true);
   handle.addEventListener("mousedown", (e) => { e.stopPropagation(); }, true);
 }
 
-// ===== 阅读模式后处理器 (已注释，不再维持阅读模式列宽) =====
+// ===== 阅读模式后处理器 (已注释) =====
 /*
 var tableResizePostProcessor = (plugin) => async (el, ctx) => {
   ...
@@ -630,8 +879,11 @@ function getFilePathFromCmView(plugin, cmView) {
   return null;
 }
 
-function getTableIndexByStartLine(plugin, cmView, startLine) {
-  const filePath = getFilePathFromCmView(plugin, cmView);
+// 新增可选 filePath 参数，避免重复遍历所有 markdown 叶子。
+function getTableIndexByStartLine(plugin, cmView, startLine, filePath) {
+  if (!filePath) {
+    filePath = getFilePathFromCmView(plugin, cmView);
+  }
   if (!filePath) return -1;
   const rowNumbers = plugin._rowNumbersCache.get(filePath);
   if (!rowNumbers || rowNumbers.length === 0) return -1;
@@ -641,20 +893,24 @@ function getTableIndexByStartLine(plugin, cmView, startLine) {
   return -1;
 }
 
-function getTableIndexFromDOM(plugin, cmView, table) {
+function getTableIndexFromDOM(plugin, cmView, table, filePath) {
   try {
     const pos = cmView.posAtDOM(table);
     const doc = cmView.state.doc;
     const line = doc.lineAt(pos).number;
-    return getTableIndexByStartLine(plugin, cmView, line);
+    if (!filePath) {
+      filePath = getFilePathFromCmView(plugin, cmView);
+    }
+    return getTableIndexByStartLine(plugin, cmView, line, filePath);
   } catch (e) {}
   return -1;
 }
 
-async function fetchActualColumnWidth(plugin, cmView, tableIndex, colIndex) {
+// 超时返回 null 而非 100，避免污染数据；超时 500ms。
+async function fetchActualColumnWidth(plugin, cmView, tableIndex, colIndex, filePath) {
   const tables = cmView.dom.querySelectorAll("table");
   for (const table of tables) {
-    const idx = getTableIndexFromDOM(plugin, cmView, table);
+    const idx = getTableIndexFromDOM(plugin, cmView, table, filePath);
     if (idx === tableIndex) {
       const colgroup = table.querySelector("colgroup");
       if (colgroup) {
@@ -683,11 +939,17 @@ async function fetchActualColumnWidth(plugin, cmView, tableIndex, colIndex) {
     }
   }
 
+  // 表格不在视口或当前不可测量，短暂等待新表格出现
   return new Promise((resolve) => {
     const observer = new MutationObserver(() => {
+      if (!cmView.dom.isConnected) {
+        observer.disconnect();
+        resolve(null);
+        return;
+      }
       const tables = cmView.dom.querySelectorAll("table");
       for (const table of tables) {
-        const idx = getTableIndexFromDOM(plugin, cmView, table);
+        const idx = getTableIndexFromDOM(plugin, cmView, table, filePath);
         if (idx === tableIndex) {
           const colgroup = table.querySelector("colgroup");
           if (colgroup) {
@@ -721,14 +983,168 @@ async function fetchActualColumnWidth(plugin, cmView, tableIndex, colIndex) {
       }
     });
     observer.observe(cmView.dom, { childList: true, subtree: true });
+    // 超时返回 null，调用方保持 colWidths[i] = 1，下次 tick 再试
     setTimeout(() => {
       observer.disconnect();
-      resolve(100);
-    }, 30000);
+      dataLog(`fetchActualColumnWidth: timeout for table ${tableIndex} col ${colIndex}, returning null`);
+      resolve(null);
+    }, 500);
   });
 }
 
-async function getOrComputeOverwritePackage(plugin, cmView, tableIndex, filePath, autoFit, isMainWin) {
+// 同一个表格在历史上可能因表头文本被重复拼接而存下多个 key。写入前按归一结果把这些旧键清掉，
+// 保证内存里一个表格始终只有一条记录，不必等用户去点「清理无效数据」。
+function pruneEquivalentLightKeys(plugin, filePath, keepFpbKey) {
+  const lightPrefix = `${filePath}::light::`;
+  const normKey = (raw) => {
+    try {
+      const arr = JSON.parse(raw);
+      return JSON.stringify(arr.map(t => (t === null ? null : normalizeHeaderText(t))));
+    } catch (e) {
+      return raw;
+    }
+  };
+  const target = normKey(keepFpbKey);
+  const drop = [];
+  plugin.tableMemory.forEach((mem, key) => {
+    if (!key.startsWith(lightPrefix)) return;
+    const oldFpbKey = key.slice(lightPrefix.length);
+    if (oldFpbKey === keepFpbKey) return;
+    if (normKey(oldFpbKey) === target) drop.push(key);
+  });
+  drop.forEach(k => {
+    plugin.tableMemory.delete(k);
+    dataLog(`Light dedupe: dropped stale key ${k}`);
+  });
+  return drop.length;
+}
+
+// ===== 轻量模式：通过 DOM 表格的指纹 B 作为 key 查找或初始化数据 =====
+async function getOrComputeLightOverwritePackage(plugin, cmView, table, filePath, autoFit, isMainWin) {
+  const headerRow = table.querySelector("thead tr") || table.querySelector("tr");
+  if (!headerRow) return null;
+  const headerCells = headerRow.querySelectorAll("th, td");
+  const colCount = headerCells.length;
+  if (colCount === 0) return null;
+  const fpd = fingerprintD(headerCells);
+  const fpb = fingerprintB(fpd);
+  const fpbKey = JSON.stringify(fpb);
+  const memKey = `${filePath}::light::${fpbKey}`;
+
+  let viewPackage = plugin._overwritePackages.get(cmView);
+  if (!viewPackage) {
+    viewPackage = new Map();
+    plugin._overwritePackages.set(cmView, viewPackage);
+  }
+  const pkgKey = `light::${fpbKey}`;
+  if (viewPackage.has(pkgKey)) {
+    return viewPackage.get(pkgKey);
+  }
+
+  let mem = plugin.tableMemory.get(memKey);
+  if (!mem) {
+    const fd = plugin.settings.columnWidths[filePath];
+    const lightTables = (fd && fd.mode === "light") ? (fd.tables || {}) : {};
+    const saved = lightTables[fpbKey];
+    if (saved) {
+      mem = {
+        fingerprintB: saved.fingerprintB || fpb,
+        colWidths: (saved.colWidths || []).map(w => Math.round(w)),
+        widths: saved.widths ? JSON.parse(JSON.stringify(saved.widths)) : {}
+      };
+      pruneEquivalentLightKeys(plugin, filePath, fpbKey);
+      plugin.tableMemory.set(memKey, mem);
+      dataLog(`Light mode: loaded from settings for key ${fpbKey}`);
+    }
+  }
+
+  let dataChanged = false;
+
+  if (!mem || isTableUninitialized(mem)) {
+    if (mem && mem._initPending) {
+      dataLog(`Light mode: skip init, already pending for key ${fpbKey}`);
+      return null;
+    }
+    if (!mem) {
+      mem = { fingerprintB: fpb, colWidths: [], widths: {} };
+      pruneEquivalentLightKeys(plugin, filePath, fpbKey);
+      plugin.tableMemory.set(memKey, mem);
+    }
+    mem._initPending = true;
+    try {
+      dataLog(`Light mode: first-time init for table fpb=${fpbKey}, waiting 500ms`);
+      await new Promise(r => setTimeout(r, 500));
+
+      const smartColWidths = computeSmartColWidths(table, colCount);
+      mem.colWidths = smartColWidths;
+      mem.widths = buildWidthsFromColWidths(fpd, smartColWidths);
+      dataLog(`Light mode: smart init done for ${fpbKey}, colWidths=${JSON.stringify(smartColWidths)}`);
+      dataChanged = true;
+    } finally {
+      delete mem._initPending;
+    }
+  }
+
+  const editorWidth = cmView.dom.querySelector('.cm-sizer')?.clientWidth || cmView.dom.clientWidth;
+
+  // 【本轮修复】light 模式下"1"的替换：只有测量到 > 0 的实际渲染宽度才写入，
+  // 测量不到时保持 1 等下次 tick 再试，避免 1→100 永久污染。
+  for (let i = 0; i < (mem.colWidths || []).length; i++) {
+    if (mem.colWidths[i] === 1) {
+      const colgroup = table.querySelector("colgroup");
+      let measured = 0;
+      if (colgroup) {
+        const cols = colgroup.querySelectorAll("col");
+        if (cols[i]) {
+          const rect = cols[i].getBoundingClientRect().width;
+          if (rect > 0) measured = Math.round(rect);
+        }
+      }
+      if (measured > 0) {
+        mem.colWidths[i] = measured;
+        dataChanged = true;
+      }
+      // 否则保持 1，等下次 tick 表格可见时再测量
+    } else {
+      mem.colWidths[i] = Math.round(mem.colWidths[i]);
+    }
+  }
+
+  let widthArray = (mem.colWidths || []).slice().map(w => Math.round(w));
+  if (widthArray.length < colCount) {
+    while (widthArray.length < colCount) widthArray.push(100);
+  } else if (widthArray.length > colCount) {
+    widthArray = widthArray.slice(0, colCount);
+  }
+
+  if (autoFit && editorWidth && editorWidth >= 100) {
+    const total = widthArray.reduce((a,b)=>a+b,0);
+    const comp = Math.max(0, editorWidth - total);
+    if (comp > 0 && widthArray.length > 0) {
+      widthArray[widthArray.length-1] += comp;
+    }
+  }
+
+  const fixedSum = (mem.colWidths || []).reduce((a, b) => a + b, 0);
+  let totalFixed;
+  if (autoFit && editorWidth > fixedSum) {
+    totalFixed = editorWidth;
+  } else {
+    totalFixed = fixedSum;
+  }
+
+  if (dataChanged && filePath) {
+    plugin.syncTableMemoryToSettings(filePath);
+    plugin.scheduleFileSave(filePath);
+  }
+
+  const data = { widths: widthArray, totalFixedWidth: Math.round(totalFixed) };
+  viewPackage.set(pkgKey, data);
+  cacheLog("Light overwrite cache computed for", filePath, "key", fpbKey, "data", data);
+  return data;
+}
+
+async function getOrComputeOverwritePackage(plugin, cmView, tableIndex, filePath, autoFit, isMainWin, targetTable = null) {
   let viewPackage = plugin._overwritePackages.get(cmView);
   if (!viewPackage) {
     viewPackage = new Map();
@@ -742,10 +1158,12 @@ async function getOrComputeOverwritePackage(plugin, cmView, tableIndex, filePath
   let mem = plugin.tableMemory.get(memKey);
   if (!mem) {
     const fileData = plugin.settings.columnWidths[filePath];
-    if (fileData && fileData[String(tableIndex)]) {
-      for (const idxStr in fileData) {
+    const tablesData = (fileData && fileData.mode) ? (fileData.tables || {}) : (fileData || {});
+    if (tablesData && tablesData[String(tableIndex)]) {
+      for (const idxStr in tablesData) {
         const idx = parseInt(idxStr);
-        const saved = fileData[idxStr];
+        if (isNaN(idx)) continue;
+        const saved = tablesData[idxStr];
         const key = `${filePath}::${idx}`;
         if (!plugin.tableMemory.has(key)) {
           plugin.tableMemory.set(key, {
@@ -785,21 +1203,65 @@ async function getOrComputeOverwritePackage(plugin, cmView, tableIndex, filePath
 
   const editorWidth = cmView.dom.querySelector('.cm-sizer')?.clientWidth || cmView.dom.clientWidth;
 
+  let dataChanged = false;
+
+  const needsSmartInit = isTableUninitialized(mem);
+  if (needsSmartInit) {
+    if (mem._initPending) {
+      dataLog(`Smart init: skip, already pending for table ${tableIndex} of ${filePath}`);
+      return null;
+    }
+    // 【本轮优化】优先使用调用方传入的 targetTable，避免重复遍历视口内所有表格
+    let tableForInit = targetTable;
+    if (!tableForInit) {
+      const tables = cmView.dom.querySelectorAll("table");
+      for (const table of tables) {
+        const idx = getTableIndexFromDOM(plugin, cmView, table, filePath);
+        if (idx === tableIndex) { tableForInit = table; break; }
+      }
+    }
+    if (tableForInit) {
+      mem._initPending = true;
+      try {
+        dataLog(`Smart init: waiting 500ms for table ${tableIndex} of ${filePath}`);
+        await new Promise(r => setTimeout(r, 500));
+        const headerRow = tableForInit.querySelector("thead tr") || tableForInit.querySelector("tr");
+        if (headerRow) {
+          const headerCells = headerRow.querySelectorAll("th, td");
+          const colCount = headerCells.length;
+          const smartColWidths = computeSmartColWidths(tableForInit, colCount);
+          while (mem.colWidths.length < colCount) mem.colWidths.push(1);
+          for (let i = 0; i < colCount; i++) {
+            mem.colWidths[i] = smartColWidths[i];
+          }
+          const fpd = fingerprintD(headerCells);
+          mem.widths = buildWidthsFromColWidths(fpd, mem.colWidths);
+          mem.fingerprintB = fingerprintB(fpd);
+          mem.lastFpd = fpd.slice();
+          dataLog(`Smart init done: table ${tableIndex} of ${filePath}, colWidths=${JSON.stringify(smartColWidths)}`);
+          dataChanged = true;
+        }
+      } finally {
+        delete mem._initPending;
+      }
+    }
+  }
+
+  // 处理剩余的 1（单列自适应替换）
   for (let i = 0; i < (mem.colWidths || []).length; i++) {
     if (mem.colWidths[i] === 1) {
-      const actual = await fetchActualColumnWidth(plugin, cmView, tableIndex, i);
-      if (actual > 0) {
+      const actual = await fetchActualColumnWidth(plugin, cmView, tableIndex, i, filePath);
+      if (actual !== null && actual > 0) {
         mem.colWidths[i] = actual;
-      } else {
-        mem.colWidths[i] = 100;
+        dataChanged = true;
       }
+      // 返回 null 时保持 1，等下次扫描再试（表格尚未出现在视口）
     } else {
       mem.colWidths[i] = Math.round(mem.colWidths[i]);
     }
   }
 
-  // 放宽：无论窗口身份，只要文件路径有效就保存自适应替换结果
-  if (filePath) {
+  if (dataChanged && filePath) {
     plugin.syncTableMemoryToSettings(filePath);
     plugin.scheduleFileSave(filePath);
   }
@@ -876,7 +1338,7 @@ function invalidateOverwritePackageForFile(plugin, filePath) {
 
 function isTableDragging(plugin, cmView, tableIndex) {
   if (!plugin._dragLock) return false;
-  return plugin._dragLock.tableIndex === tableIndex && plugin._currentCmView === cmView;
+  return plugin._dragLock.tableIndex === tableIndex && plugin._dragLock.cmView === cmView;
 }
 
 function removeAllTableMinWidth(cmView) {
@@ -885,6 +1347,161 @@ function removeAllTableMinWidth(cmView) {
     table.style.removeProperty("min-width");
     table.style.removeProperty("width");
   });
+}
+
+// ===== 轻量模式数据转换 =====
+
+// 常规 → 轻量：用指纹 E（指纹 B 去除 Markdown 标记后再排序）作为 key。
+function convertToLightMode(plugin, filePath) {
+  const memPrefix = `${filePath}::`;
+  const lightPrefix = `${filePath}::light::`;
+  const newMemories = new Map();
+  const seenKeys = new Set();
+
+  const normalEntries = [];
+  plugin.tableMemory.forEach((mem, key) => {
+    if (key.startsWith(lightPrefix)) return;
+    if (key.startsWith(memPrefix)) {
+      normalEntries.push({ key, mem });
+    }
+  });
+  normalEntries.sort((a, b) => {
+    const ia = parseInt(a.key.slice(memPrefix.length));
+    const ib = parseInt(b.key.slice(memPrefix.length));
+    return ia - ib;
+  });
+
+  normalEntries.forEach(({ mem }) => {
+    const fpb = mem.fingerprintB || [];
+    const fpe = fingerprintE(fpb);
+    const fpeKey = JSON.stringify(fpe);
+    if (seenKeys.has(fpeKey)) return;
+    seenKeys.add(fpeKey);
+    const originalWidths = mem.widths ? JSON.parse(JSON.stringify(mem.widths)) : {};
+    const strippedWidths = {};
+    for (const k in originalWidths) {
+      const strippedK = k === "null" ? "null" : stripMarkdown(k);
+      const finalK = strippedK === '' ? "null" : strippedK;
+      if (!strippedWidths[finalK]) strippedWidths[finalK] = [];
+      strippedWidths[finalK] = strippedWidths[finalK].concat(originalWidths[k]);
+    }
+    newMemories.set(`${lightPrefix}${fpeKey}`, {
+      fingerprintB: fpe,
+      colWidths: (mem.colWidths || []).slice(),
+      widths: strippedWidths
+    });
+  });
+
+  plugin.tableMemory.forEach((_, key) => {
+    if (key.startsWith(memPrefix)) plugin.tableMemory.delete(key);
+  });
+  newMemories.forEach((mem, key) => {
+    plugin.tableMemory.set(key, mem);
+  });
+
+  dataLog(`convertToLightMode: ${filePath}, converted ${newMemories.size} tables (with fingerprint E)`);
+  plugin.syncTableMemoryToSettings(filePath);
+  plugin.scheduleFileSave(filePath);
+}
+
+// 轻量 → 常规：用指纹 E 从轻量数据里查询，用 lightMem.widths 重建 colWidths。
+function convertToNormalMode(plugin, filePath, currentTables) {
+  const memPrefix = `${filePath}::`;
+  const lightPrefix = `${filePath}::light::`;
+
+  const lightMap = new Map();
+  plugin.tableMemory.forEach((mem, key) => {
+    if (key.startsWith(lightPrefix)) {
+      const fpeKey = key.slice(lightPrefix.length);
+      lightMap.set(fpeKey, mem);
+    }
+  });
+
+  // 【本轮修复】守卫：若 currentTables 为空但 light 数据存在，跳过，避免误清
+  if (currentTables.length === 0 && lightMap.size > 0) {
+    dataLog(`convertToNormalMode: skip, currentTables empty but light data exists for ${filePath}`);
+    return;
+  }
+
+  plugin.tableMemory.forEach((_, key) => {
+    if (key.startsWith(memPrefix)) plugin.tableMemory.delete(key);
+  });
+
+  currentTables.forEach(info => {
+    const fpe = fingerprintE(info.fpb);
+    const fpeKey = JSON.stringify(fpe);
+    const lightMem = lightMap.get(fpeKey);
+    let newMem;
+    if (lightMem) {
+      // 用当前表格的 fpd 去标记后，作为 key 从 lightMem.widths 里按出现顺序取列宽
+      const strippedFpd = info.fpd.map(t => {
+        if (t === null) return null;
+        const s = stripMarkdown(t);
+        return s === '' ? null : s;
+      });
+      const colWidths = rebuildColWidthsFromWidthsMap(strippedFpd, lightMem.widths || {});
+      while (colWidths.length < info.fpd.length) colWidths.push(1);
+      const rebuiltWidths = buildWidthsFromColWidths(info.fpd, colWidths);
+      newMem = {
+        fingerprintB: info.fpb,
+        colWidths,
+        widths: rebuiltWidths,
+        lastFpd: info.fpd.slice()
+      };
+    } else {
+      newMem = {
+        fingerprintB: info.fpb,
+        colWidths: info.fpd.map(() => 1),
+        widths: {},
+        lastFpd: info.fpd.slice()
+      };
+    }
+    plugin.tableMemory.set(`${filePath}::${info.index}`, newMem);
+  });
+
+  dataLog(`convertToNormalMode: ${filePath}, converted ${currentTables.length} tables (with fingerprint E, rebuilt from widths)`);
+  plugin.syncTableMemoryToSettings(filePath);
+  plugin.scheduleFileSave(filePath);
+}
+
+// ===== 二级确认弹窗 =====
+// 内联样式已移至 CSS 类（styles.css 中的 .tcr-confirm-details 控制）。
+class ConfirmModal extends import_obsidian2.Modal {
+  constructor(app, title, message, onConfirm, detailsList = null) {
+    super(app);
+    this.title = title;
+    this.message = message;
+    this.onConfirm = onConfirm;
+    this.detailsList = detailsList;
+  }
+  onOpen() {
+    const { contentEl } = this;
+    contentEl.empty();
+    contentEl.createEl('h3', { text: this.title });
+    contentEl.createEl('p', { text: this.message });
+
+    if (this.detailsList && this.detailsList.length > 0) {
+      const listEl = contentEl.createEl('ul', { cls: 'tcr-confirm-details' });
+      this.detailsList.forEach(item => {
+        listEl.createEl('li', { text: item });
+      });
+    }
+
+    new import_obsidian2.Setting(contentEl)
+      .addButton(btn => btn
+        .setButtonText('取消')
+        .onClick(() => this.close()))
+      .addButton(btn => btn
+        .setButtonText('确认')
+        .setWarning()
+        .onClick(() => {
+          this.onConfirm();
+          this.close();
+        }));
+  }
+  onClose() {
+    this.contentEl.empty();
+  }
 }
 
 // ===== 主插件类 =====
@@ -913,6 +1530,7 @@ var TableColumnResizePlugin = class extends import_obsidian2.Plugin {
     this._lastDynamicInfo = new Map();
     this._missingLogged = new Map();
     this._sourceScanBusy = false;
+    this._fileModes = new Map();
     this._perfStats = {
       scanCycle: 0,
       processEditorTables: 0,
@@ -944,15 +1562,11 @@ var TableColumnResizePlugin = class extends import_obsidian2.Plugin {
       this.registerInterval(this._perfInterval);
     }
 
-    // 阅读模式后处理器已注释，不再注册
-    // this.registerMarkdownPostProcessor(tableResizePostProcessor(this));
-
     startSidebarTableObserver(this);
     this.addSettingTab(new TableResizeSettingTab(this.app, this));
 
     setupEditorEvents(this);
 
-    // 文件重命名：移除窗口身份检查，对所有窗口生效
     this.registerEvent(
       this.app.vault.on("rename", (file, oldPath) => {
         const newPath = file.path;
@@ -970,6 +1584,11 @@ var TableColumnResizePlugin = class extends import_obsidian2.Plugin {
           }
         });
         this.tableMemory = newMemory;
+        const oldMode = this._fileModes.get(oldPath);
+        if (oldMode !== undefined) {
+          this._fileModes.set(newPath, oldMode);
+          this._fileModes.delete(oldPath);
+        }
         this.saveSettings();
       })
     );
@@ -986,7 +1605,12 @@ var TableColumnResizePlugin = class extends import_obsidian2.Plugin {
             loadRegularModeFeatures(this);
           }
           if (cmView.state.doc.lines >= 3) {
-            this.initSourceScan(cmView, mdView, false);
+            this.maybeSwitchMode(cmView, mdView);
+            const filePath = mdView.file?.path;
+            const lightMode = filePath ? this.isLightMode(filePath) : false;
+            if (!lightMode) {
+              this.initSourceScan(cmView, mdView, false);
+            }
             this.initApplyScan(cmView, mdView);
           } else {
             dataLog(`Document has less than 3 lines, skip scan init for ${mdView.file?.path}`);
@@ -994,6 +1618,114 @@ var TableColumnResizePlugin = class extends import_obsidian2.Plugin {
         }
       });
     });
+  }
+
+  maybeSwitchMode(cmView, mdView) {
+    const filePath = mdView.file?.path;
+    if (!filePath) return;
+    const docLength = cmView.state.doc.length;
+    const currentMode = this._fileModes.get(filePath) || getFileMode(this, filePath);
+    const shouldLight = shouldBeLightMode(this, filePath, docLength);
+
+    if (currentMode !== "light" && shouldLight) {
+      securityLog(`Switch to light mode: ${filePath} (docLength=${docLength})`);
+      this._fileModes.set(filePath, "light");
+      if (!this.settings.columnWidths[filePath]) {
+        this.settings.columnWidths[filePath] = { mode: "light", tables: {} };
+      } else {
+        this.settings.columnWidths[filePath].mode = "light";
+      }
+      this._rowNumbersCache.delete(filePath);
+      this._dormantStates.delete(filePath);
+      convertToLightMode(this, filePath);
+      this.scheduleFileSave(filePath);
+      this._overwritePackages.delete(cmView);
+      new import_obsidian2.Notice(`已进入轻量模式：${filePath}（字符数 ${docLength}）`, 4000);
+    } else if (currentMode === "light" && !shouldLight) {
+      securityLog(`Switch to normal mode (pending): ${filePath} (docLength=${docLength})`);
+      this._fileModes.set(filePath, "normal");
+      this._dormantStates.delete(filePath);
+      this._overwritePackages.delete(cmView);
+      new import_obsidian2.Notice(`已恢复常规模式：${filePath}`, 4000);
+    }
+  }
+
+  isLightMode(filePath) {
+    if (this._fileModes.has(filePath)) return this._fileModes.get(filePath) === "light";
+    return getFileMode(this, filePath) === "light";
+  }
+
+  _pauseSourceScanForNoVisibleTables(cmView, filePath) {
+    const rowNumbers = this._rowNumbersCache.get(filePath) || [];
+    if (rowNumbers.length === 0) return;
+
+    const current = this._dormantStates.get(filePath);
+    if (current && current.mode === 'dormant') return;
+
+    this._dormantStates.set(filePath, {
+      mode: 'dormant',
+      dormantBaseLines: cmView.state.doc.lines,
+      accumulatedChange: 0,
+      reason: 'no-visible-tables'
+    });
+    dataLog(`Source scan paused (no visible tables): ${filePath}, lines=${cmView.state.doc.lines}`);
+  }
+
+  _resumeSourceScanFromNoVisibleTables(filePath) {
+    const state = this._dormantStates.get(filePath);
+    if (!state || state.mode !== 'dormant') return;
+    if (state.reason !== 'no-visible-tables') return;
+
+    state.mode = 'active';
+    state.accumulatedChange = 0;
+    dataLog(`Source scan resumed (visible table detected): ${filePath}`);
+  }
+
+  scanInvalidColumnWidths() {
+    const paths = Object.keys(this.settings.columnWidths);
+    const invalid = [];
+    for (const path of paths) {
+      if (!this.app.vault.getAbstractFileByPath(path)) {
+        invalid.push(path);
+      }
+    }
+    return invalid;
+  }
+
+  // 只读统计：现存文件里还有多少个「同一表格被存成多条表头指纹」的冗余项。
+  scanDuplicateLightEntries() {
+    let dup = 0;
+    const store = this.settings.columnWidths;
+    for (const filePath in store) {
+      const entry = store[filePath];
+      if (!entry || entry.mode !== "light" || !entry.tables) continue;
+      const seen = new Map();
+      for (const k in entry.tables) {
+        let nk;
+        try {
+          nk = JSON.stringify(JSON.parse(k).map(t => (t === null ? null : normalizeHeaderText(t))));
+        } catch (e) {
+          nk = k;
+        }
+        seen.set(nk, (seen.get(nk) || 0) + 1);
+      }
+      for (const c of seen.values()) if (c > 1) dup += c - 1;
+    }
+    return dup;
+  }
+
+  async cleanInvalidColumnWidths(invalidPaths) {
+    let count = 0;
+    for (const path of invalidPaths) {
+      if (this.settings.columnWidths[path] !== undefined) {
+        delete this.settings.columnWidths[path];
+        count++;
+      }
+    }
+    if (count > 0) {
+      await this.saveSettings();
+    }
+    return count;
   }
 
   initSourceScan(cmView, mdView, skipInitialScan = false) {
@@ -1015,33 +1747,40 @@ var TableColumnResizePlugin = class extends import_obsidian2.Plugin {
 
   performSourceScan(cmView, mdView) {
     if (this._isDragging) return;
-    
-    // 严格限制：仅活跃窗口的 CodeMirror 实例可执行源码扫描，符合设计“源码扫描器只在激活窗口工作”
-    const activeLeaf = this.app.workspace.activeLeaf;
-    if (!activeLeaf || !(activeLeaf.view instanceof import_obsidian2.MarkdownView) || activeLeaf.view.editor?.cm !== cmView) {
-      return;
-    }
-    
+
     const filePath = mdView.file?.path;
     if (!filePath) return;
     const state = this._sourceScanStates.get(cmView);
     if (!state) return;
 
+    if (this.isLightMode(filePath)) {
+      dataLog(`performSourceScan: skipped, file is in light mode: ${filePath}`);
+      return;
+    }
+
+    if (state.initialMatchDone) {
+      const activeLeaf = this.app.workspace.activeLeaf;
+      if (!activeLeaf || !(activeLeaf.view instanceof import_obsidian2.MarkdownView) || activeLeaf.view.editor?.cm !== cmView) {
+        return;
+      }
+    }
+
     this._sourceScanBusy = true;
     try {
-      const content = cmView.state.doc.toString();
-      const rowNumbers = this.scanTableRowNumbers(content);
+      const doc = cmView.state.doc;
+      const rowNumbers = this.scanTableRowNumbersFromDoc(doc);
       const prevRowNumbers = state.lastRowNumbers || [];
       const structureChanged = rowNumbers.length !== prevRowNumbers.length;
 
       this._rowNumbersCache.set(filePath, rowNumbers);
       state.lastRowNumbers = rowNumbers;
-      state.lastTotalLines = cmView.state.doc.lines;
-      state.lastTotalChars = content.length;
+      state.lastTotalLines = doc.lines;
+      state.lastTotalChars = doc.length;
 
       const currentTables = [];
       for (let i = 0; i < rowNumbers.length; i++) {
-        const fpd = getTableHeaderCellsFromSource(content, rowNumbers[i].rowNumber);
+        // isNormalTable 字段为将来阅读模式保留，当前未使用。
+        const fpd = getTableHeaderCellsFromDoc(doc, rowNumbers[i].rowNumber);
         const fpb = fingerprintB(fpd);
         const fpc = shortFingerprintC(fpb);
         currentTables.push({ index: i + 1, fpd, fpb, fpc });
@@ -1063,19 +1802,33 @@ var TableColumnResizePlugin = class extends import_obsidian2.Plugin {
         this._lastDynamicInfo.set(filePath, { tableCount: rowNumbers.length, titles: titlesMatrix });
       }
 
-      // 放宽：无论主窗口还是新窗口，只要文件路径有效，都允许更新内存数据
+      const settingMode = getFileMode(this, filePath);
+      if (settingMode === "light" && this._fileModes.get(filePath) === "normal") {
+        convertToNormalMode(this, filePath, currentTables);
+        if (!this.settings.columnWidths[filePath]) this.settings.columnWidths[filePath] = { mode: "normal", tables: {} };
+        else this.settings.columnWidths[filePath].mode = "normal";
+        this.scheduleFileSave(filePath);
+      }
+
       if (filePath) {
         if (structureChanged || !state.initialMatchDone) {
-          if (currentTables.length > 0 || Object.keys(this.settings.columnWidths[filePath] || {}).length > 0) {
-            matchAndMigrateTablesForFile(this, filePath, currentTables);
-            this.syncTableMemoryToSettings(filePath);
-            this.scheduleFileSave(filePath);
-          }
-          state.initialMatchDone = true;
+          const hasExistingData = this.settings.columnWidths[filePath]
+            && (this.settings.columnWidths[filePath].tables
+              ? Object.keys(this.settings.columnWidths[filePath].tables).length > 0
+              : Object.keys(this.settings.columnWidths[filePath]).length > 0);
 
-          removeAllTableMinWidth(cmView);
-          this._overwritePackages.delete(cmView);
-          invalidateOverwritePackageForFile(this, filePath);
+          if (currentTables.length > 0 || !hasExistingData) {
+            if (currentTables.length > 0 || hasExistingData) {
+              matchAndMigrateTablesForFile(this, filePath, currentTables);
+              this.syncTableMemoryToSettings(filePath);
+              this.scheduleFileSave(filePath);
+            }
+            state.initialMatchDone = true;
+
+            removeAllTableMinWidth(cmView);
+            this._overwritePackages.delete(cmView);
+            invalidateOverwritePackageForFile(this, filePath);
+          }
         } else {
           let anyColCountChanged = false;
           let anyOrderChanged = false;
@@ -1120,7 +1873,6 @@ var TableColumnResizePlugin = class extends import_obsidian2.Plugin {
           }
         }
 
-        // 数据完整性保证：为所有当前表格补全缺失的内存数据块
         let completedTables = false;
         for (const ct of currentTables) {
           const key = `${filePath}::${ct.index}`;
@@ -1151,12 +1903,13 @@ var TableColumnResizePlugin = class extends import_obsidian2.Plugin {
       if (rowNumbers.length === 0) {
         if (dormantState.mode === 'active') {
           dormantState.mode = 'dormant';
-          dormantState.dormantBaseLines = cmView.state.doc.lines;
+          dormantState.dormantBaseLines = doc.lines;
           dormantState.accumulatedChange = 0;
         } else {
-          dormantState.dormantBaseLines = cmView.state.doc.lines;
+          dormantState.dormantBaseLines = doc.lines;
           dormantState.accumulatedChange = 0;
         }
+        dormantState.reason = 'no-tables';
       } else {
         dormantState.mode = 'active';
       }
@@ -1173,7 +1926,7 @@ var TableColumnResizePlugin = class extends import_obsidian2.Plugin {
     const state = {
       mode: 'high',
       timer: null,
-      emptyTableCount: 0,
+      emptyTableCount: -30,
       lastActiveTime: Date.now(),
       lastWinIdentity: undefined,
       _highTimer: null,
@@ -1183,6 +1936,9 @@ var TableColumnResizePlugin = class extends import_obsidian2.Plugin {
       _pendingLowMode: false,
       _lastTotalCharsForLow: 0,
       _lowModeCheckCount: 0,
+      _disconnectCount: 0,
+      _sizer: null, // 缓存 sizer 引用，避免 cleanupView 时 cmView.dom 已 detached 查不到
+      _processing: false, // 【本轮新增】并发 tick 保护标志
     };
     this._applyScanStates.set(cmView, state);
     this._currentCmView = cmView;
@@ -1191,6 +1947,7 @@ var TableColumnResizePlugin = class extends import_obsidian2.Plugin {
 
     const sizer = cmView.dom.querySelector('.cm-sizer');
     if (sizer && !this._resizeObservers.has(sizer)) {
+      state._sizer = sizer;
       let initialWidth = sizer.clientWidth;
       const observer = new ResizeObserver(() => {
         if (!cmView.dom.isConnected || this._isDragging) return;
@@ -1225,13 +1982,19 @@ var TableColumnResizePlugin = class extends import_obsidian2.Plugin {
     else if (state.mode === 'low') interval = 3000;
     state.timer = setInterval(() => {
       if (!cmView.dom.isConnected) {
-        this.cleanupView(cmView);
+        state._disconnectCount = (state._disconnectCount || 0) + 1;
+        if (state._disconnectCount >= 3) {
+          this.cleanupView(cmView);
+        }
         return;
+      } else {
+        state._disconnectCount = 0;
       }
       this._applyScanTick(cmView, mdView);
     }, interval);
   }
 
+  // 用缓存的 sizer 引用清理；同时清空 _currentCmView。
   cleanupView(cmView) {
     this._overwritePackages.delete(cmView);
     this._sourceScanStates.delete(cmView);
@@ -1240,45 +2003,48 @@ var TableColumnResizePlugin = class extends import_obsidian2.Plugin {
       if (applyState.timer) clearInterval(applyState.timer);
       if (applyState._cleanup) applyState._cleanup();
       if (applyState._highTimer) clearTimeout(applyState._highTimer);
+
+      const sizer = applyState._sizer;
+      if (sizer) {
+        const observer = this._resizeObservers.get(sizer);
+        if (observer) {
+          observer.disconnect();
+          this._resizeObservers.delete(sizer);
+        }
+        const timer = this._resizeDebounceTimers.get(sizer);
+        if (timer) {
+          clearTimeout(timer);
+          this._resizeDebounceTimers.delete(sizer);
+        }
+      }
       this._applyScanStates.delete(cmView);
     }
-    const sizer = cmView.dom.querySelector('.cm-sizer');
-    if (sizer) {
-      const observer = this._resizeObservers.get(sizer);
-      if (observer) {
-        observer.disconnect();
-        this._resizeObservers.delete(sizer);
-      }
-      const timer = this._resizeDebounceTimers.get(sizer);
-      if (timer) {
-        clearTimeout(timer);
-        this._resizeDebounceTimers.delete(sizer);
-      }
+    if (this._currentCmView === cmView) {
+      this._currentCmView = null;
     }
   }
 
   _setApplyScanMode(cmView, mdView, newMode) {
     const state = this._applyScanStates.get(cmView);
     if (!state) return;
-    
-    if (newMode === 'high') {
-      if (state.mode === 'high') {
-        if (state._highTimer) clearTimeout(state._highTimer);
-        state._highTimer = setTimeout(() => {
-          if (this._applyScanStates.has(cmView)) {
-            const s = this._applyScanStates.get(cmView);
-            if (s.mode === 'high') {
-              this._setApplyScanMode(cmView, mdView, 'normal');
-            }
+
+    // 【本轮修复】high → high 时只重置 _highTimer，不重建 interval。
+    // 避免频繁滚动事件反复重建 interval 导致 processEditorTables 永远不执行（饥饿）。
+    if (newMode === 'high' && state.mode === 'high') {
+      if (state._highTimer) clearTimeout(state._highTimer);
+      state._highTimer = setTimeout(() => {
+        if (this._applyScanStates.has(cmView)) {
+          const s = this._applyScanStates.get(cmView);
+          if (s.mode === 'high') {
+            this._setApplyScanMode(cmView, mdView, 'normal');
           }
-        }, 1000);
-        this._startApplyScanTimer(cmView, mdView);
-        return;
-      }
+        }
+      }, 1000);
+      return;
     }
 
     if (state.mode === newMode) return;
-    
+
     state.mode = newMode;
     dataLog(`Apply scan mode changed to ${newMode} for ${mdView.file?.path}`);
     if (newMode === 'high' || newMode === 'idle') {
@@ -1304,11 +2070,24 @@ var TableColumnResizePlugin = class extends import_obsidian2.Plugin {
     this._startApplyScanTimer(cmView, mdView);
   }
 
-  _applyScanTick(cmView, mdView) {
-    this._perfStats.processEditorTables++;
-    this.processEditorTables(cmView, mdView).catch(e => dataLog("processEditorTables error:", e));
-
+  // 【本轮优化】并发 tick 保护：若上一次 tick 尚未完成（如智能初始化 500ms 等待），跳过本次。
+  async _applyScanTick(cmView, mdView) {
     const state = this._applyScanStates.get(cmView);
+
+    if (state && state._processing) {
+      return;
+    }
+    if (state) state._processing = true;
+
+    this._perfStats.processEditorTables++;
+    try {
+      await this.processEditorTables(cmView, mdView);
+    } catch (e) {
+      dataLog("processEditorTables error:", e);
+    } finally {
+      if (state) state._processing = false;
+    }
+
     if (state && state._pendingLowMode && state.mode !== 'low') {
       const currentTotalChars = cmView.state.doc.length;
       const delta = Math.abs(currentTotalChars - state._lastTotalCharsForLow);
@@ -1336,6 +2115,10 @@ var TableColumnResizePlugin = class extends import_obsidian2.Plugin {
     this._currentMainWin = isMainWin;
     this._currentCmView = cmView;
 
+    if (cmView.dom.isConnected && !this._applyScanStates.has(cmView)) {
+      this.initApplyScan(cmView, mdView);
+    }
+
     const applyState = this._applyScanStates.get(cmView);
     if (applyState && filePath) {
       if (applyState.lastWinIdentity !== isMainWin) {
@@ -1356,45 +2139,89 @@ var TableColumnResizePlugin = class extends import_obsidian2.Plugin {
     const tables = cmView.dom.querySelectorAll("table");
 
     if (fullyDisabled) {
-      tables.forEach(table => resetTableDOM(table));
+      tables.forEach(table => {
+        if (!table.hasAttribute("data-tcr")) return;
+        resetTableDOM(table);
+      });
       return;
     }
 
     const dragLocked = isDragLocked(this, filePath);
     const autoFit = shouldAutoFit(this, filePath);
-    const editorWidth = cmView.dom.querySelector('.cm-sizer')?.clientWidth || cmView.dom.clientWidth;
+    // 复用 state._sizer，避免每次都查 cmView.dom
+    const editorWidth = applyState?._sizer?.clientWidth || cmView.dom.clientWidth;
+    const lightMode = this.isLightMode(filePath);
     let foundTableCount = 0;
 
     for (const table of tables) {
       if (table.closest('.markdown-source-view') === null && table.closest('.markdown-preview-view') === null) continue;
       foundTableCount++;
 
-      const tableIndex = getTableIndexFromDOM(this, cmView, table);
-      if (tableIndex < 1) continue;
+      let tableIndexForDrag = -1;
+      let pkg = null;
 
-      if (isMainWin && !dragLocked) {
-        if (!table.querySelector('.tcr-handle')) {
+      if (lightMode) {
+        const headerRow = table.querySelector("thead tr") || table.querySelector("tr");
+        if (!headerRow) continue;
+        const headerCells = headerRow.querySelectorAll("th, td");
+        const fpd = fingerprintD(headerCells);
+        tableIndexForDrag = -1;
+
+        if (isMainWin && !dragLocked) {
+          // 【本轮修复】比对当前手柄数 vs 列数，不一致才重建手柄（处理增删列场景）
+          const colCount = headerCells.length;
+          const handleCount = table.querySelectorAll('.tcr-handle').length;
+          if (handleCount !== colCount) {
+            addHandlesToTableLight(this, table, filePath, fpd, mdView);
+          }
+        } else {
+          removeHandlesFromTable(table);
+        }
+
+        if (this._sourceScanBusy) continue;
+
+        pkg = await getOrComputeLightOverwritePackage(this, cmView, table, filePath, autoFit, isMainWin);
+        if (!pkg) continue;
+      } else {
+        const tableIndex = getTableIndexFromDOM(this, cmView, table, filePath);
+        if (tableIndex < 1) continue;
+        tableIndexForDrag = tableIndex;
+
+        if (isMainWin && !dragLocked) {
+          // 【本轮修复】比对当前手柄数 vs 列数，不一致才重建手柄（处理增删列场景）
           const headerRow = table.querySelector("thead tr") || table.querySelector("tr");
           if (headerRow) {
-            const fpd = fingerprintD(headerRow.querySelectorAll("th, td"));
-            addHandlesToTable(this, table, filePath, tableIndex, fpd, mdView);
+            const headerCells = headerRow.querySelectorAll("th, td");
+            const colCount = headerCells.length;
+            const handleCount = table.querySelectorAll('.tcr-handle').length;
+            if (handleCount !== colCount) {
+              const fpd = fingerprintD(headerCells);
+              addHandlesToTable(this, table, filePath, tableIndex, fpd, mdView);
+            }
           }
+        } else {
+          removeHandlesFromTable(table);
         }
-      } else {
-        removeHandlesFromTable(table);
+
+        if (this._sourceScanBusy) continue;
+
+        // 【本轮优化】传入当前 table，避免 getOrComputeOverwritePackage 内部重复查找
+        pkg = await getOrComputeOverwritePackage(this, cmView, tableIndex, filePath, autoFit, isMainWin, table);
+        if (!pkg) continue;
       }
 
-      if (this._sourceScanBusy) continue;
-
-      const pkg = await getOrComputeOverwritePackage(this, cmView, tableIndex, filePath, autoFit, isMainWin);
-      if (!pkg) continue;
       const { widths: displayWidths, totalFixedWidth } = pkg;
 
-      if (isTableDragging(this, cmView, tableIndex)) continue;
+      if (!lightMode && isTableDragging(this, cmView, tableIndexForDrag)) continue;
 
       applyWidthsToTable(table, displayWidths, totalFixedWidth, autoFit, editorWidth);
-      table.setAttribute("data-tcr", "1");
-      table.setAttribute("data-tcr-locked", String(dragLocked));
+      if (!table.hasAttribute("data-tcr")) {
+        table.setAttribute("data-tcr", "1");
+      }
+      const lockedAttr = String(dragLocked);
+      if (table.getAttribute("data-tcr-locked") !== lockedAttr) {
+        table.setAttribute("data-tcr-locked", lockedAttr);
+      }
     }
 
     if (applyState) {
@@ -1402,9 +2229,19 @@ var TableColumnResizePlugin = class extends import_obsidian2.Plugin {
         applyState.emptyTableCount++;
         if (applyState.emptyTableCount >= 10 && applyState.mode !== 'idle') {
           this._setApplyScanMode(cmView, mdView, 'idle');
+          applyState.emptyTableCount = 0;
+
+          const isActiveView = this.app.workspace.activeLeaf?.view?.editor?.cm === cmView;
+          if (isActiveView && filePath) {
+            this._pauseSourceScanForNoVisibleTables(cmView, filePath);
+          }
         }
       } else {
         applyState.emptyTableCount = 0;
+
+        if (filePath) {
+          this._resumeSourceScanFromNoVisibleTables(filePath);
+        }
       }
 
       if (!isMainWin) {
@@ -1425,19 +2262,36 @@ var TableColumnResizePlugin = class extends import_obsidian2.Plugin {
   }
 
   syncTableMemoryToSettings(filePath) {
-    const fileData = {};
     const memPrefix = `${filePath}::`;
-    this.tableMemory.forEach((mem, key) => {
-      if (key.startsWith(memPrefix)) {
-        const indexStr = key.slice(filePath.length + 2);
-        fileData[indexStr] = {
-          fingerprintB: mem.fingerprintB || [],
-          colWidths: mem.colWidths || [],
-          widths: mem.widths || {}
-        };
-      }
-    });
-    this.settings.columnWidths[filePath] = fileData;
+    const lightPrefix = `${filePath}::light::`;
+    const mode = this.isLightMode(filePath) ? "light" : "normal";
+    const tables = {};
+
+    if (mode === "light") {
+      this.tableMemory.forEach((mem, key) => {
+        if (key.startsWith(lightPrefix)) {
+          const fpbKey = key.slice(lightPrefix.length);
+          tables[fpbKey] = {
+            fingerprintB: mem.fingerprintB || [],
+            colWidths: mem.colWidths || [],
+            widths: mem.widths || {}
+          };
+        }
+      });
+    } else {
+      this.tableMemory.forEach((mem, key) => {
+        if (key.startsWith(memPrefix) && !key.startsWith(lightPrefix)) {
+          const indexStr = key.slice(memPrefix.length);
+          tables[indexStr] = {
+            fingerprintB: mem.fingerprintB || [],
+            colWidths: mem.colWidths || [],
+            widths: mem.widths || {}
+          };
+        }
+      });
+    }
+
+    this.settings.columnWidths[filePath] = { mode, tables };
   }
 
   scheduleFileSave(filePath) {
@@ -1478,9 +2332,12 @@ var TableColumnResizePlugin = class extends import_obsidian2.Plugin {
     this._lastDynamicInfo.delete(filePath);
     this._dormantStates.delete(filePath);
     this._missingLogged.delete(filePath);
+    this._fileModes.delete(filePath);
     dataLog(`Memory released for closed file: ${filePath}`);
   }
 
+  // 串行化 releaseFileMemory，避免并发 saveData 造成 data.json 内容交错；
+  // 补齐清理所有文件级和视图级资源。
   async onunload() {
     if (this._perfInterval) {
       clearInterval(this._perfInterval);
@@ -1509,15 +2366,68 @@ var TableColumnResizePlugin = class extends import_obsidian2.Plugin {
       if (idx !== -1) allFilePaths.add(key.substring(0, idx));
     });
 
-    const releasePromises = [];
-    allFilePaths.forEach(fp => releasePromises.push(this.releaseFileMemory(fp)));
-    await Promise.all(releasePromises);
+    for (const fp of allFilePaths) {
+      await this.releaseFileMemory(fp);
+    }
 
     this.fileSaveTimers.clear();
     this.orphanedTableData.clear();
     this._overwritePackages.clear();
+    this._migrationLoggedFiles.clear();
+    this._lastDynamicInfo.clear();
+    this._missingLogged.clear();
+    this._fileModes.clear();
+    this._rowNumbersCache.clear();
+    this._dormantStates.clear();
+    // 【本轮补齐】清空 _activeFilePaths
+    this._activeFilePaths.clear();
 
     document.body.classList.remove("tcr-resizing");
+  }
+
+  // 同一个表格因表头文本被重复拼接或截短，历史上存下过多个互不相干的 key。
+  // 按归一后的表头合并：同组只留 colWidths 总和最大的一条（最接近用户真正调过的宽度），
+  // 其余删除，并把留下的那条 key 与 widths 里的字段名一并换成归一形态。
+  collapseDuplicateLightEntries(store) {
+    const normFpbKey = (raw) => {
+      try {
+        return JSON.stringify(JSON.parse(raw).map(t => (t === null ? null : normalizeHeaderText(t))));
+      } catch (e) {
+        return raw;
+      }
+    };
+    const scoreMem = (m) => (Array.isArray(m && m.colWidths) ? m.colWidths.reduce((a, b) => a + (Number(b) || 0), 0) : 0);
+    const fixMemTexts = (m) => {
+      if (!m || typeof m !== "object") return m;
+      if (Array.isArray(m.fingerprintB)) {
+        m.fingerprintB = m.fingerprintB.map(t => (t === null ? null : normalizeHeaderText(t)));
+      }
+      if (m.widths && typeof m.widths === "object") {
+        const nw = {};
+        for (const t in m.widths) nw[normalizeHeaderText(t)] = m.widths[t];
+        m.widths = nw;
+      }
+      return m;
+    };
+    let removed = 0;
+    for (const filePath in store) {
+      const entry = store[filePath];
+      if (!entry || entry.mode !== "light" || !entry.tables) continue;
+      const groups = new Map();
+      for (const k in entry.tables) {
+        const nk = normFpbKey(k);
+        if (!groups.has(nk)) groups.set(nk, []);
+        groups.get(nk).push(entry.tables[k]);
+      }
+      const rebuilt = {};
+      for (const [nk, list] of groups.entries()) {
+        list.sort((a, b) => scoreMem(b) - scoreMem(a));
+        removed += list.length - 1;
+        rebuilt[nk] = fixMemTexts(list[0]);
+      }
+      entry.tables = rebuilt;
+    }
+    return removed;
   }
 
   async loadSettings() {
@@ -1525,32 +2435,58 @@ var TableColumnResizePlugin = class extends import_obsidian2.Plugin {
     const columnWidths = data?.columnWidths ?? {};
     const debugModeSetting = data?.debugMode ?? false;
     const enableAutoFit = data?.enableAutoFit ?? false;
+    const enableLightMode = data?.enableLightMode ?? false;
+    const lightModeThresholdWanChars = data?.lightModeThresholdWanChars ?? 30;
+
     const migrated = {};
     for (const key in columnWidths) {
-      const match = key.match(/^(.+)::(\d+)$/);
-      if (match) {
-        const filePath = match[1];
-        const tableIndex = match[2];
-        if (!migrated[filePath]) migrated[filePath] = {};
-        migrated[filePath][tableIndex] = columnWidths[key];
+      const oldStyleMatch = key.match(/^(.+)::(\d+)$/);
+      if (oldStyleMatch) {
+        const filePath = oldStyleMatch[1];
+        const tableIndex = oldStyleMatch[2];
+        if (!migrated[filePath]) migrated[filePath] = { mode: "normal", tables: {} };
+        migrated[filePath].tables[tableIndex] = columnWidths[key];
       } else {
-        migrated[key] = columnWidths[key];
+        const val = columnWidths[key];
+        if (val && typeof val === "object" && (val.mode === "normal" || val.mode === "light") && val.tables) {
+          migrated[key] = {
+            mode: val.mode,
+            tables: val.tables || {}
+          };
+        } else if (val && typeof val === "object") {
+          const keys = Object.keys(val);
+          const isTablesStructure = keys.length === 0 || keys.every(k => /^\d+$/.test(k));
+          if (isTablesStructure) {
+            migrated[key] = { mode: "normal", tables: val };
+          } else {
+            dataLog(`loadSettings: skipping unknown format for key ${key}`);
+          }
+        }
       }
     }
+    const collapsedKeys = this.collapseDuplicateLightEntries(migrated);
+
     this.settings = {
       columnWidths: migrated,
       minColumnWidth: data?.minColumnWidth ?? DEFAULT_SETTINGS.minColumnWidth,
       debugMode: debugModeSetting,
-      enableAutoFit: enableAutoFit
+      enableAutoFit: enableAutoFit,
+      enableLightMode: enableLightMode,
+      lightModeThresholdWanChars: lightModeThresholdWanChars
     };
     debugMode = this.settings.debugMode;
     securityLog("Data loaded from disk, files:", Object.keys(this.settings.columnWidths).length);
+    if (collapsedKeys > 0) {
+      securityLog(`loadSettings: 合并同表重复表头指纹 ${collapsedKeys} 条`);
+      await this.saveSettings();
+    }
   }
 
   async saveSettings() {
     await this.saveData(this.settings);
   }
 
+  // 保留旧版实现（供已注释的阅读模式使用）
   scanTableRowNumbers(content) {
     const lines = content.split("\n");
     const rowNumbers = [];
@@ -1567,7 +2503,32 @@ var TableColumnResizePlugin = class extends import_obsidian2.Plugin {
     return rowNumbers;
   }
 
-  // 阅读模式辅助方法已注释，不再使用
+  scanTableRowNumbersFromDoc(doc) {
+    const rowNumbers = [];
+    let inCodeBlock = false;
+    for (let i = 1; i <= doc.lines; i++) {
+      const line = doc.line(i).text;
+
+      const fenceCheck = line.replace(/^\s{0,3}/, '');
+      if (fenceCheck.startsWith('```') || fenceCheck.startsWith('~~~')) {
+        inCodeBlock = !inCodeBlock;
+        continue;
+      }
+
+      if (inCodeBlock) continue;
+
+      const pipeIdx = line.indexOf('|');
+      if (pipeIdx === -1) continue;
+      const afterPipe = line.slice(pipeIdx + 1).trimStart();
+      if (afterPipe.startsWith(':-') || afterPipe.startsWith(':--') || afterPipe.startsWith('--') || afterPipe.startsWith('---')) {
+        // isNormalTable 字段为将来阅读模式保留，当前未使用。
+        const isNormalTable = line[0] === '|';
+        rowNumbers.push({ rowNumber: i - 1, isNormalTable });
+      }
+    }
+    return rowNumbers;
+  }
+
   /*
   async getTableRowNumbers(filePath, expectedTableCount) {
     ...
@@ -1597,6 +2558,31 @@ function addHandlesToTable(plugin, table, filePath, tableIndex, fpd, mdView) {
     th.appendChild(handle);
 
     attachDragBehavior(plugin, handle, table, i, filePath, tableIndex, fpd, false, mdView);
+  }
+}
+
+function addHandlesToTableLight(plugin, table, filePath, fpd, mdView) {
+  const headerRow = table.querySelector("thead tr") || table.querySelector("tr");
+  if (!headerRow) return;
+  const headerCells = headerRow.querySelectorAll("th, td");
+  const colCount = headerCells.length;
+  if (colCount === 0) return;
+
+  let colgroup = table.querySelector("colgroup");
+  if (!colgroup) {
+    colgroup = document.createElement("colgroup");
+    table.insertBefore(colgroup, table.firstChild);
+  }
+
+  table.querySelectorAll(".tcr-handle").forEach(h => h.remove());
+
+  for (let i = 0; i < colCount; i++) {
+    const th = headerCells[i];
+    const handle = document.createElement("div");
+    handle.className = "tcr-handle";
+    th.appendChild(handle);
+
+    attachDragBehavior(plugin, handle, table, i, filePath, -1, fpd, false, mdView);
   }
 }
 
@@ -1652,6 +2638,17 @@ function setupEditorEvents(plugin) {
 
       const filePath = mdView.file?.path;
       if (!filePath) return;
+
+      plugin.maybeSwitchMode(cmView, mdView);
+
+      if (plugin.isLightMode(filePath)) {
+        requestAnimationFrame(() => {
+          if (cmView.dom.isConnected) {
+            plugin.processEditorTables(cmView, mdView).catch(() => {});
+          }
+        });
+        return;
+      }
 
       const dormantState = plugin._dormantStates.get(filePath);
       if (dormantState && dormantState.mode === 'dormant') {
@@ -1710,38 +2707,53 @@ function setupEditorEvents(plugin) {
     plugin.app.workspace.on('active-leaf-change', (leaf) => {
       if (leaf?.view?.getViewType() === 'markdown') {
         const mdView = leaf.view;
-        const cmView = mdView.editor?.cm;
-        if (cmView?.dom?.isConnected) {
-          const isMainWin = isMainWindowLeaf(plugin, leaf);
-          plugin._currentMainWin = isMainWin;
-          if (cmView.state.doc.lines < 3) {
-            dataLog(`Document has less than 3 lines, skip scan init for ${mdView.file?.path}`);
-            return;
-          }
-          const filePath = mdView.file?.path;
-          const dormantState = filePath ? plugin._dormantStates.get(filePath) : null;
-          const isDormant = dormantState && dormantState.mode === 'dormant';
-          if (!plugin._sourceScanStates.has(cmView)) {
-            plugin.initSourceScan(cmView, mdView, isDormant);
-          }
-          if (!plugin._applyScanStates.has(cmView)) {
-            plugin.initApplyScan(cmView, mdView);
-          }
-          plugin._setApplyScanMode(cmView, mdView, 'high');
-          plugin.processEditorTables(cmView, mdView, isMainWin).catch(() => {});
+        let retryCount = 0;
+        const maxRetries = 30;
+        const tryInit = () => {
+          const cmView = mdView.editor?.cm;
+          if (cmView?.dom?.isConnected) {
+            const isMainWin = isMainWindowLeaf(plugin, leaf);
+            plugin._currentMainWin = isMainWin;
+            if (cmView.state.doc.lines < 3) {
+              dataLog(`Document has less than 3 lines, skip scan init for ${mdView.file?.path}`);
+              return;
+            }
+            const filePath = mdView.file?.path;
 
-          plugin.app.workspace.getLeavesOfType('markdown').forEach(otherLeaf => {
-            if (otherLeaf !== leaf && otherLeaf.view?.editor?.cm) {
-              const otherCm = otherLeaf.view.editor.cm;
-              if (plugin._applyScanStates.has(otherCm)) {
-                const otherState = plugin._applyScanStates.get(otherCm);
-                if (otherState.mode === 'high' || otherState.mode === 'normal') {
-                  plugin._setApplyScanMode(otherCm, otherLeaf.view, 'low');
-                }
+            plugin.maybeSwitchMode(cmView, mdView);
+
+            const dormantState = filePath ? plugin._dormantStates.get(filePath) : null;
+            const isDormant = dormantState && dormantState.mode === 'dormant';
+
+            const lightMode = filePath ? plugin.isLightMode(filePath) : false;
+            if (!lightMode) {
+              if (!plugin._sourceScanStates.has(cmView)) {
+                plugin.initSourceScan(cmView, mdView, isDormant);
               }
             }
-          });
-        }
+            if (!plugin._applyScanStates.has(cmView)) {
+              plugin.initApplyScan(cmView, mdView);
+            }
+            plugin._setApplyScanMode(cmView, mdView, 'high');
+            plugin.processEditorTables(cmView, mdView, isMainWin).catch(() => {});
+
+            plugin.app.workspace.getLeavesOfType('markdown').forEach(otherLeaf => {
+              if (otherLeaf !== leaf && otherLeaf.view?.editor?.cm) {
+                const otherCm = otherLeaf.view.editor.cm;
+                if (plugin._applyScanStates.has(otherCm)) {
+                  const otherState = plugin._applyScanStates.get(otherCm);
+                  if (otherState.mode === 'high' || otherState.mode === 'normal') {
+                    plugin._setApplyScanMode(otherCm, otherLeaf.view, 'low');
+                  }
+                }
+              }
+            });
+          } else if (retryCount < maxRetries && leaf.view === mdView) {
+            retryCount++;
+            setTimeout(tryInit, 100);
+          }
+        };
+        tryInit();
       }
     })
   );
@@ -1815,13 +2827,14 @@ function startSidebarTableObserver(plugin) {
     });
   };
   processSidebarTables(document.body);
+  // 【本轮优化】只处理新添加到 DOM 的元素，不再递归处理 mutation.target
+  // 因为 target 的子树的任何变化都会在 addedNodes 里体现，避免无谓的全量查询
   const observer = new MutationObserver((mutations) => {
     for (const mutation of mutations) {
       for (const node of mutation.addedNodes) {
-        if (node.nodeType === Node.ELEMENT_NODE) processSidebarTables(node);
-      }
-      if (mutation.type === 'childList' && mutation.target.nodeType === Node.ELEMENT_NODE) {
-        processSidebarTables(mutation.target);
+        if (node.nodeType === Node.ELEMENT_NODE) {
+          processSidebarTables(node);
+        }
       }
     }
   });
@@ -1837,25 +2850,34 @@ var TableResizeSettingTab = class extends import_obsidian2.PluginSettingTab {
   display() {
     const { containerEl } = this;
     containerEl.empty();
-    new import_obsidian2.Setting(containerEl)
-      .setName("调试模式")
-      .setDesc("开启后在控制台输出详细调试信息。")
-      .addToggle(toggle => toggle
-        .setValue(this.plugin.settings.debugMode)
-        .onChange(async (value) => {
-          this.plugin.settings.debugMode = value;
-          debugMode = value;
-          await this.plugin.saveSettings();
-        }));
-    new import_obsidian2.Setting(containerEl)
-      .setName("启用自适应铺满")
-      .setDesc("全局自动扩展最后一列以填满编辑器宽度。可在文件 frontmatter 的 cssclasses 中添加 \"1\" 单独开启。")
-      .addToggle(toggle => toggle
-        .setValue(this.plugin.settings.enableAutoFit)
-        .onChange(async (value) => {
-          this.plugin.settings.enableAutoFit = value;
-          await this.plugin.saveSettings();
-        }));
+
+    const headingSetting = new import_obsidian2.Setting(containerEl).setName("软件设置").setHeading();
+    if (headingSetting.settingEl) {
+      headingSetting.settingEl.addClass('tcr-setting-heading');
+    }
+
+    const classDescWrapper = containerEl.createDiv({ cls: 'tcr-setting-desc setting-item-description' });
+    classDescWrapper.createEl('div', {
+      text: '在 Markdown 文件的 frontmatter 中通过 cssclasses 字段控制插件对单个文档的行为：'
+    });
+
+    const classList = classDescWrapper.createEl('ul', { cls: 'tcr-setting-class-list' });
+
+    const classItems = [
+      ['无标记', '插件正常工作。列宽可拖拽调整并保存到本地。'],
+      ['"0"', '完全禁用插件。表格恢复 Obsidian 原生渲染，不应用任何列宽，不显示拖拽手柄。'],
+      ['"1"', '启用自适应铺满。表格最后一列自动扩展，填满编辑区剩余空间。'],
+      ['"2"', '仅禁止拖拽。列宽正常应用，手柄正常显示，但无法拖动调整（防误触）。'],
+      ['"0" + "1"', '"0" 降级为仅禁止拖拽，同时启用自适应铺满。'],
+      ['"0" + "2"', '"0" 降级为仅禁止拖拽，效果等同单独的 "2"。'],
+    ];
+    classItems.forEach(([key, desc]) => {
+      const li = classList.createEl('li');
+      const b = li.createEl('b');
+      b.textContent = key;
+      li.createEl('span', { text: '：' + desc });
+    });
+
     new import_obsidian2.Setting(containerEl)
       .setName("最小列宽")
       .setDesc("拖动调整列宽时的最小宽度限制（像素）。")
@@ -1869,16 +2891,107 @@ var TableResizeSettingTab = class extends import_obsidian2.PluginSettingTab {
             await this.plugin.saveSettings();
           }
         }));
+
     new import_obsidian2.Setting(containerEl)
-      .setName("重置所有列宽")
-      .setDesc("清除所有已保存的列宽数据，表格将恢复默认宽度。")
+      .setName("启用自适应铺满")
+      .setDesc("全局自动扩展最后一列以填满编辑器宽度。可在文件 frontmatter 的 cssclasses 中添加 \"1\" 单独开启。")
+      .addToggle(toggle => toggle
+        .setValue(this.plugin.settings.enableAutoFit)
+        .onChange(async (value) => {
+          this.plugin.settings.enableAutoFit = value;
+          await this.plugin.saveSettings();
+        }));
+
+    const lightModeSetting = new import_obsidian2.Setting(containerEl)
+      .setName("轻量模式");
+    const descLines = [
+      '开启后强制使用轻量模式；无论开关状态如何，当文档字符数超过下方阈值时也会自动启用。',
+      '轻量模式将停止源码扫描，仅依靠表格标题的指纹匹配列宽数据。',
+      '代价是同一文档中标题相同的表格将共享同一份列宽（无法分别独立调整）。',
+      '阈值单位为万字符，范围 30–500，默认 30。'
+    ];
+    lightModeSetting.descEl.empty();
+    descLines.forEach(line => {
+      lightModeSetting.descEl.createEl('div', { cls: 'tcr-setting-desc-line', text: line });
+    });
+    lightModeSetting.addText(text => text
+      .setPlaceholder("30")
+      .setValue(String(this.plugin.settings.lightModeThresholdWanChars))
+      .onChange(async (value) => {
+        const num = parseInt(value, 10);
+        if (!isNaN(num) && num >= 30 && num <= 500) {
+          this.plugin.settings.lightModeThresholdWanChars = num;
+          await this.plugin.saveSettings();
+        }
+      }));
+    lightModeSetting.addToggle(toggle => toggle
+      .setValue(this.plugin.settings.enableLightMode)
+      .onChange(async (value) => {
+        this.plugin.settings.enableLightMode = value;
+        await this.plugin.saveSettings();
+      }));
+
+    new import_obsidian2.Setting(containerEl)
+      .setName("列宽数据管理")
+      .setDesc("管理本地保存的列宽数据。清理无效数据会删除已不存在文件的列宽记录，并合并同一表格被重复存下的多条表头指纹；重置全部会清空所有列宽数据。两个操作均需二次确认。")
       .addButton(btn => btn
-        .setButtonText("重置")
-        .setWarning()
+        .setButtonText("清理无效数据")
         .onClick(async () => {
-          this.plugin.settings.columnWidths = {};
-          this.plugin.tableMemory.clear();
-          this.plugin._overwritePackages.clear();
+          const invalid = this.plugin.scanInvalidColumnWidths();
+          const dup = this.plugin.scanDuplicateLightEntries();
+          if (invalid.length === 0 && dup === 0) {
+            new ConfirmModal(
+              this.app,
+              "无可清理项",
+              "当前 data 中既没有指向已不存在文件的列宽数据，也没有同表重复的表头指纹，无需清理。",
+              () => {}
+            ).open();
+            return;
+          }
+          const parts = [];
+          if (invalid.length > 0) parts.push(`${invalid.length} 个已不存在文件的记录`);
+          if (dup > 0) parts.push(`${dup} 条同表重复的表头指纹`);
+          new ConfirmModal(
+            this.app,
+            "确认清理无效列宽数据",
+            `将被清除：${parts.join("，")}。`,
+            async () => {
+              const n = await this.plugin.cleanInvalidColumnWidths(invalid);
+              const m = this.plugin.collapseDuplicateLightEntries(this.plugin.settings.columnWidths);
+              if (m > 0) await this.plugin.saveSettings();
+              new import_obsidian2.Notice(`已清理 ${n} 条失效文件记录，合并 ${m} 条重复表头指纹`, 4000);
+            },
+            invalid
+          ).open();
+        }))
+      .addButton(btn => btn
+        .setButtonText("重置全部")
+        .setWarning()
+        .onClick(() => {
+          const count = Object.keys(this.plugin.settings.columnWidths).length;
+          new ConfirmModal(
+            this.app,
+            "确认重置所有列宽",
+            `将清除所有文件的列宽数据，涉及 ${count} 个文件。此操作不可撤销，所有表格将恢复默认宽度。`,
+            async () => {
+              this.plugin.settings.columnWidths = {};
+              this.plugin.tableMemory.clear();
+              this.plugin._overwritePackages.clear();
+              this.plugin._fileModes.clear();
+              await this.plugin.saveSettings();
+              new import_obsidian2.Notice(`已重置所有列宽数据`, 4000);
+            }
+          ).open();
+        }));
+
+    new import_obsidian2.Setting(containerEl)
+      .setName("调试模式")
+      .setDesc("开启后在控制台输出详细调试信息。")
+      .addToggle(toggle => toggle
+        .setValue(this.plugin.settings.debugMode)
+        .onChange(async (value) => {
+          this.plugin.settings.debugMode = value;
+          debugMode = value;
           await this.plugin.saveSettings();
         }));
   }
