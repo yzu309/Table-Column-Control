@@ -1,4 +1,4 @@
-// 版本号 2.9.6
+// 版本号 2.9.9
 
 "use strict";
 var __defProp = Object.defineProperty;
@@ -2921,6 +2921,7 @@ var TableResizeSettingTab = class extends import_obsidian2.PluginSettingTab {
   display() {
     const { containerEl } = this;
     containerEl.empty();
+    containerEl.addClass('tcr-setting-tab');
 
     const headingSetting = new import_obsidian2.Setting(containerEl).setName("软件设置").setHeading();
     if (headingSetting.settingEl) {
@@ -3002,7 +3003,7 @@ var TableResizeSettingTab = class extends import_obsidian2.PluginSettingTab {
         await this.plugin.saveSettings();
       }));
 
-    new import_obsidian2.Setting(containerEl)
+    const dataManageSetting = new import_obsidian2.Setting(containerEl)
       .setName("列宽数据管理")
       .setDesc("管理本地保存的列宽数据。清理无效数据会删除已不存在文件的列宽记录，并对轻量模式的文件逐个做一次源码扫描校正：以分隔行得到的真实表头为准，删掉轻量模式攒下的对不上的指纹条目。两个操作均需二次确认。")
       .addButton(btn => btn
@@ -3059,6 +3060,7 @@ var TableResizeSettingTab = class extends import_obsidian2.PluginSettingTab {
             }
           ).open();
         }));
+    dataManageSetting.settingEl.addClass("tcr-button-row-control");
 
     new import_obsidian2.Setting(containerEl)
       .setName("调试模式")

@@ -70,9 +70,9 @@ body.tcr-resizing * {
    Obsidian 的 setHeading() 生成的 .setting-item 默认有左右 padding，
    会让标题相对下方描述文字缩进。这里清零让两者左对齐。 */
 .tcr-setting-heading {
-  padding-left: 0 !important;
-  padding-inline-start: 0 !important;
-  padding-right: 0 !important;
+  padding-left: 16px !important;
+  padding-inline-start: 16px !important;
+  padding-right: 16px !important;
   padding-bottom: 0 !important;
   margin-bottom: 4px !important;
 }
@@ -81,7 +81,49 @@ body.tcr-resizing * {
 .tcr-setting-desc {
   margin-top: 0;
   margin-bottom: 14px;
+  padding-left: 16px !important;
+  margin-left: 0 !important;
   line-height: 1.6;
+}
+
+.tcr-setting-tab .setting-item {
+  align-items: center;
+}
+
+.tcr-setting-tab .setting-item-control {
+  flex: 0 0 120px;
+  width: 120px;
+  justify-content: flex-start;
+  align-items: center;
+  gap: 10px;
+}
+
+.tcr-setting-tab .setting-item-control input[type="text"] {
+  flex: 0 0 70px;
+  width: 70px;
+  min-width: 0;
+  text-align: left;
+}
+
+.tcr-setting-tab .setting-item-control .checkbox-container {
+  flex: 0 0 auto;
+}
+
+.tcr-setting-tab .setting-item-control:has(.checkbox-container):not(:has(input[type="text"], textarea, select, button)) {
+  justify-content: flex-end;
+}
+
+.tcr-setting-tab .tcr-button-row-control .setting-item-control {
+  flex: 0 0 auto;
+  width: auto;
+  max-width: 260px;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+}
+
+.tcr-setting-tab .tcr-button-row-control .setting-item-control button {
+  flex: 0 0 auto;
+  white-space: nowrap;
 }
 
 /* cssclasses 说明列表：收紧内边距，逐项紧凑排列 */
